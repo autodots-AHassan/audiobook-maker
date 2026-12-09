@@ -18,6 +18,18 @@ Run lint, the regression suite and the distribution build.
 GitHub Actions tests the supported Python versions and checks the Homebrew
 formula on Apple Silicon and Intel. Keep both `CHANGELOG.md` copies in sync.
 
+Automated tests use disposable settings. App runs from a source checkout
+keep their settings under `.audiobook-maker-dev` in the checkout. When
+launching a Homebrew release candidate, use a separate home and settings file.
+
+    scratch="$(mktemp -d)"
+    export HOME="$scratch"
+    export AUDIOBOOK_MAKER_SETTINGS_FILE="$scratch/settings.json"
+    audiobook --settings
+
+Run those commands in a separate Terminal window and close it when done.
+Use test books stored under the temporary home.
+
 Test interactive changes with Terminal, a keyboard and VoiceOver. Check that
 important information is spoken by VoiceOver, prompts and answers occur in
 logical order, and separate speech can be disabled. Preserve original books,

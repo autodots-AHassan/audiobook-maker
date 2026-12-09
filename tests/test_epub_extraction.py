@@ -68,7 +68,7 @@ def test_multi_anchor_epub_uses_toc_anchors(monkeypatch):
 
     assert "Third chapter body." in text
 
-    assert any("TOC anchor structural mode" in detail for detail in details)
+    assert any("chapter links in the EPUB contents list" in detail for detail in details)
 
 
 def test_extract_epub_text_uses_one_document_per_chapter_structure(monkeypatch, tmp_path):
@@ -119,7 +119,7 @@ def test_extract_epub_text_uses_one_document_per_chapter_structure(monkeypatch, 
 
     assert "Dedication text." in result.text
 
-    assert any("strong structural mode" in detail for detail in result.details)
+    assert any("Chapters follow the EPUB contents list" in detail for detail in result.details)
 
     assert output.exists()
 
@@ -163,6 +163,6 @@ def test_extract_epub_text_falls_back_to_heading_mode(monkeypatch, tmp_path):
 
     assert "Second body text." in result.text
 
-    assert any("heading fallback mode" in detail for detail in result.details)
+    assert any("Chapters follow headings in the text" in detail for detail in result.details)
 
     assert output.exists()

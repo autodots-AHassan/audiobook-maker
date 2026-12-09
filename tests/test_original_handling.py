@@ -17,7 +17,7 @@ def test_keep_leaves_original_in_place(tmp_path):
 
     assert source.exists()
 
-    assert result == "Original kept in Books to Convert."
+    assert result == "Original kept in place."
 
 
 def test_archive_moves_original(tmp_path, monkeypatch):
@@ -38,7 +38,7 @@ def test_archive_moves_original(tmp_path, monkeypatch):
 
     assert (archive / "Book.txt").exists()
 
-    assert result == "Original moved to Converted Originals as: Book.txt"
+    assert result == "Original saved in Converted Originals as Book.txt"
 
 
 def test_archive_uses_unique_name(tmp_path, monkeypatch):
@@ -65,7 +65,7 @@ def test_archive_uses_unique_name(tmp_path, monkeypatch):
 
     assert (archive / "Book (2).txt").read_text(encoding="utf-8") == "new"
 
-    assert result == "Original moved to Converted Originals as: Book (2).txt"
+    assert result == "Original saved in Converted Originals as Book (2).txt"
 
 
 def test_trash_reports_success_when_original_disappears(tmp_path, monkeypatch):

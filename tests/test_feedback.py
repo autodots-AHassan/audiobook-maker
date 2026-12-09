@@ -3,10 +3,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from test_settings_menus import feed_keys
 
-from audiobook_maker import cli, notifications, pipeline, settings
+from audiobook_maker import cli, notifications, pipeline, settings, terminal
 from audiobook_maker.chapters import review_front_matter
 from audiobook_maker.common import Section, Settings
+from audiobook_maker.terminal import Key
 
 
 @pytest.mark.parametrize("feature", [None, "notifications", "completion_sound", "spoken_completion", "all"])
@@ -45,12 +47,12 @@ def test_weighted_progress_and_throttled_speech(monkeypatch, capsys, level, text
     for track in tracks:
         progress.completed(track)
     output = capsys.readouterr().out
-    assert ("40% complete" in output) is text_visible
-    assert ("65% complete" in output) is text_visible
-    assert ("100% complete" in output) is text_visible
-    assert "85% complete" not in output
+    assert ("40% of chapter audio is ready" in output) is text_visible
+    assert ("65% of chapter audio is ready" in output) is text_visible
+    assert ("100% of chapter audio is ready" in output) is text_visible
+    assert "85% of chapter audio is ready" not in output
     assert len(spoken) == 1
-    assert "65% complete" in spoken[0] and "remaining for tracks" in spoken[0]
+    assert "65% of chapter audio is ready" in spoken[0] and "left to record" in spoken[0]
 
 
 def test_new_preferences_load_save_reset_and_preserve_legacy_data(tmp_path, monkeypatch):
@@ -78,27 +80,29 @@ def test_cli_feedback_overrides_show_effective_settings_only(tmp_path, monkeypat
     path.write_text('{"verbosity": "detailed", "spoken_completion": true}')
     monkeypatch.setattr(settings, "SETTINGS_PATH", path)
     monkeypatch.setattr("sys.argv", [
-        "audiobook", "--settings", "--verbosity", "quiet", "--spoken-completion", "off",
+        "audiobook", "--show-settings", "--verbosity", "quiet", "--spoken-completion", "off",
     ])
     assert cli.main() == 0
     output = capsys.readouterr().out
-    assert "Verbosity: quiet" in output
+    assert "Amount of progress detail: Quiet" in output
     assert "Spoken completion: Off" in output
     assert settings.load_settings().verbosity == "detailed"
     assert settings.load_settings().spoken_completion
 
 
-def test_front_matter_can_repeat_and_revisit_answers(monkeypatch, capsys):
+def test_front_matter_can_revisit_answers(monkeypatch, capsys):
     first, second = Section("Dedication", "For everyone."), Section("Preface", "Some notes.")
-    keys = iter(("r", "YES", "b", "n", "y"))
-    monkeypatch.setattr("builtins.input", lambda: next(keys))
-    assert review_front_matter([first, second]) == [second]
-    assert capsys.readouterr().out.count("Dedication") == 3
+    feed_keys(monkeypatch, [Key.ENTER, Key.ESCAPE, Key.UP, Key.ENTER, Key.ENTER])
+    decisions = [True, True]
+    review_front_matter([first, second], decisions)
+    assert decisions == [False, True]
+    assert capsys.readouterr().out.count("Dedication") == 2
 
 
 @pytest.mark.parametrize("name", ["r", "q", "b", "list", "2"])
 def test_metadata_free_text_keeps_shortcut_like_values(monkeypatch, name):
-    monkeypatch.setattr("builtins.input", lambda: name)
+    value = terminal.PastedText(name) if name == "r" else name
+    feed_keys(monkeypatch, [value, Key.ENTER, Key.DOWN, Key.ENTER, value, Key.ENTER])
     assert settings.choose_title(Path("Book.txt"), "Suggested title") == name
     assert settings.choose_author(Path("Book.txt"), "Suggested author", []) == name
 
@@ -116,14 +120,14 @@ def test_prompt_speech_is_stopped_on_answer_and_can_be_overridden(monkeypatch):
         def __exit__(self, *_args):
             events.append("stop")
 
-    monkeypatch.setattr(settings, "Speech", Speech)
-    monkeypatch.setattr("builtins.input", lambda: "y")
+    monkeypatch.setattr(terminal, "Speech", Speech)
+    feed_keys(monkeypatch, [Key.ENTER, Key.ENTER])
     saved = notifications.PROMPT_SETTINGS.set(Settings(spoken_prompts=True))
     try:
-        assert settings.ask("Continue?") == "y"
+        assert terminal.read_text("Continue?") == ""
         override = notifications.PROMPT_OVERRIDE.set(False)
         try:
-            assert settings.ask("Again?") == "y"
+            assert terminal.read_text("Again?") == ""
         finally:
             notifications.PROMPT_OVERRIDE.reset(override)
     finally:

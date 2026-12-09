@@ -250,7 +250,7 @@ def _read_epub_package(
             break
 
     if not opf_path:
-        raise ValueError("EPUB package document was not found.")
+        raise ValueError("The EPUB is missing its book information. Try another copy.")
 
     opf_root = ET.fromstring(archive.read(opf_path))
     opf_directory = posixpath.dirname(opf_path)
@@ -467,7 +467,7 @@ def _epub_member(directory: str, href: str) -> str:
     parts = urlsplit(href)
     path = posixpath.normpath(posixpath.join(directory, unquote(parts.path)))
     if parts.scheme or parts.netloc or path.startswith(("/", "../")) or path in {".", ".."}:
-        raise ValueError("EPUB contains a reference outside its archive.")
+        raise ValueError("This EPUB refers to a file outside the book. Try another copy.")
     return path
 
 
@@ -540,7 +540,7 @@ def _read_epub(source_path: Path) -> EpubBook:
         opf, directory, manifest, items = _read_epub_package(archive)
         spine = opf.find("./{*}spine")
         if spine is None:
-            raise ValueError("EPUB reading order was not found.")
+            raise ValueError("This EPUB does not say which order to read its pages in. Try another copy.")
 
         documents = []
         for entry in spine.findall("./{*}itemref"):
@@ -564,7 +564,7 @@ def _read_epub(source_path: Path) -> EpubBook:
             documents.append(EpubDocument(item["id"], path, raw, is_nav))
 
         if not any(not document.is_navigation for document in documents):
-            raise ValueError("EPUB has no readable documents in its reading order.")
+            raise ValueError("This EPUB has no readable pages. Try another copy.")
 
         navigation = next((item for item in items if "nav" in item.get("properties", "").split()), {})
         toc = _read_epub_toc(archive, directory, navigation)
@@ -901,10 +901,10 @@ def _extract_epub_multi_anchor_structure(
         return None
 
     details = [
-        "EPUB chapter detection: TOC anchor structural mode",
-        f"EPUB structurally identified chapters: {len(located)}",
-        f"EPUB document items read: {len(spine_documents)}",
-        "EPUB navigation/contents items skipped: structural TOC boundaries used",
+        "EPUB chapter detection: chapter links in the EPUB contents list",
+        f"Chapters found in the contents list: {len(located)}",
+        f"Sections read: {len(spine_documents)}",
+        "Contents pages skipped: structural TOC boundaries used",
         "EPUB extraction method: multi-document TOC anchor stream",
     ]
 
@@ -1066,8 +1066,8 @@ def _render_epub_spine_text(
                 ]
             )
 
-        details.append("EPUB chapter detection: strong structural mode")
-        details.append(f"EPUB structurally identified chapters: {len(strong_documents)}")
+        details.append("Chapters follow the EPUB contents list.")
+        details.append(f"Chapters found in the contents list: {len(strong_documents)}")
     else:
         for document in documents:
             heading = document["html_heading"]
@@ -1077,7 +1077,7 @@ def _render_epub_spine_text(
 
             parts.append(document["text"])
 
-        details.append("EPUB chapter detection: heading fallback mode")
+        details.append("Chapters follow headings in the text.")
 
     return "\n\n".join(parts), details
 
@@ -1085,23 +1085,19 @@ def _render_epub_spine_text(
 def extract_epub_text(source_path: Path, output_text_path: Path) -> ExtractedSource:
     if BeautifulSoup is None:
         raise RuntimeError(
-            "EPUB support needs beautifulsoup4. "
+            "Could not open EPUB books. "
             "Reinstall Audiobook Maker with Homebrew."
         )
 
     try:
         book = _read_epub(source_path)
     except (KeyError, ET.ParseError, zipfile.BadZipFile) as error:
-        raise ValueError("Could not read the EPUB archive or package document.") from error
+        raise ValueError("Could not open this EPUB. Check that it opens on your Mac, or try another copy.") from error
     metadata_title = book.title
     metadata_author = book.author
     cover_art = book.cover
 
-    details = [
-        f"EPUB metadata title found: {'yes' if metadata_title else 'no'}",
-        f"EPUB metadata author found: {'yes' if metadata_author else 'no'}",
-        f"EPUB cover art found: {'yes' if cover_art else 'no'}",
-    ]
+    details = []
 
     multi_anchor_result = _extract_epub_multi_anchor_structure(book)
 
@@ -1131,9 +1127,8 @@ def extract_epub_text(source_path: Path, output_text_path: Path) -> ExtractedSou
     )
 
     details.extend(rendering_details)
-    details.append(f"EPUB document items read: {len(documents)}")
-    details.append(f"EPUB navigation/contents items skipped: {nav_items_skipped}")
-    details.append("EPUB extraction method: structured spine extraction")
+    details.append(f"Sections read: {len(documents)}")
+    details.append(f"Contents pages skipped: {nav_items_skipped}")
 
     output_text_path.write_text(text, encoding="utf-8")
 
@@ -1351,7 +1346,7 @@ def _cover_with_fallback(
 ]:
     """
 
-    Prefer a same-name companion image, then use source-native artwork.
+    Prefer a same-name a matching image beside the book, then use source-native artwork.
 
     """
 
@@ -1360,7 +1355,7 @@ def _cover_with_fallback(
     if companion:
         return (
             companion,
-            "companion image",
+            "a matching image beside the book",
         )
 
     if native_cover:
@@ -1398,7 +1393,7 @@ def extract_source_text(
         cover_art, cover_source = _cover_with_fallback(
             source_path,
             native_cover,
-            "PDF page 1",
+            "the first page of the PDF",
         )
 
         return ExtractedSource(
@@ -1407,7 +1402,7 @@ def extract_source_text(
             None,
             None,
             cover_art,
-            [("Cover art source: " + cover_source)],
+            [("Cover image: " + cover_source)],
         )
 
     if suffix == ".txt":
@@ -1428,7 +1423,7 @@ def extract_source_text(
             None,
             None,
             cover_art,
-            [("Cover art source: " + cover_source)],
+            [("Cover image: " + cover_source)],
         )
 
     if suffix == ".docx":
@@ -1442,7 +1437,7 @@ def extract_source_text(
         cover_art, cover_source = _cover_with_fallback(
             source_path,
             native_cover,
-            "DOCX early document image",
+            "an image at the start of the Word document",
         )
 
         return ExtractedSource(
@@ -1451,7 +1446,7 @@ def extract_source_text(
             None,
             None,
             cover_art,
-            [("Cover art source: " + cover_source)],
+            [("Cover image: " + cover_source)],
         )
 
     if suffix == ".epub":
@@ -1460,4 +1455,4 @@ def extract_source_text(
             output_text_path,
         )
 
-    raise RuntimeError("Unsupported file type: " + source_path.suffix)
+    raise RuntimeError("Choose a PDF, EPUB, DOCX or TXT book.")

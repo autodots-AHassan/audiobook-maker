@@ -45,8 +45,17 @@ def _play(command: list[str]) -> None:
         pass
 
 
+def run_summary(completed: int, failed: int, skipped: int = 0) -> str:
+    parts = [f"{completed} {'book is' if completed == 1 else 'books are'} ready."] if completed else []
+    if failed:
+        parts.append(f"Could not convert {failed} {'book' if failed == 1 else 'books'}.")
+    if skipped:
+        parts.append(f"Skipped {skipped} {'book' if skipped == 1 else 'books'}.")
+    return " ".join(parts) or "No books converted."
+
+
 def notify_run_complete(completed: int, failed: int, settings: Settings) -> None:
-    message = f"Run complete. Books completed: {completed}. Books failed: {failed}."
+    message = run_summary(completed, failed)
     if settings.notifications:
         _play([
             "/usr/bin/osascript", "-e", "on run argv", "-e",

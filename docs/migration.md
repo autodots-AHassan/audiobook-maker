@@ -20,10 +20,9 @@ the old command link.
 3. Open a new Terminal window and check the version and project folder.
 
        audiobook --version
-       audiobook --settings
+       audiobook --show-settings
 
-   For Audiobook Maker 2.0.0, the first command prints `v2.0.0`. The second
-   shows the project folder and preferences carried over from your old
+   The first command prints the installed version. The second shows the project folder and preferences carried over from your old
    installation. Continue to use the same project folder.
 
 Homebrew manages updates, removal and reinstallations from this point on.

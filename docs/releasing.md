@@ -7,9 +7,12 @@ Only the final Homebrew workflow job needs that secret.
 1. Update `audiobook_maker/__init__.py`, both changelogs and the version smoke
    test. Review Python dependency notices and any changes to the checksummed
    resources in `packaging/homebrew/audiobook-maker.rb.in`.
-2. Run the contributor checks. Test real conversions, migration and the
-   keyboard workflow with VoiceOver. Confirm the pull request passes the
-   Homebrew checks on both Mac architectures.
+2. Run the [contributor checks](../CONTRIBUTING.md) with isolated preferences.
+   Upgrade the previous Homebrew version in a test installation. Test the
+   installed candidate in macOS Terminal with VoiceOver enabled. Check menus,
+   voice search, selection on return, book review, progress, cancellation and
+   recovery from a failed book. Confirm that the Homebrew checks pass on both
+   Mac architectures. Wait for the hands-on VoiceOver check before publishing.
 3. Merge the reviewed changes. From the merged commit, build the source
    distribution. Tag the commit using an annotated stable version tag,
    for example `v2.0.0`. Publish the source distribution as a release asset

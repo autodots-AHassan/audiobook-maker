@@ -67,8 +67,10 @@ class AudiobookMaker < Formula
 
   test do
     ENV["HOME"] = testpath.to_s
+    ENV["AUDIOBOOK_MAKER_SETTINGS_FILE"] = (testpath/"settings.json").to_s
     assert_equal "v#{version}", shell_output("#{bin}/audiobook --version").strip
-    assert_match "--verbosity", shell_output("#{bin}/audiobook --help")
+    assert_match "--show-settings", shell_output("#{bin}/audiobook --help")
+    assert_match "Project folder", shell_output("#{bin}/audiobook --show-settings")
     system libexec/"bin/python", "-c", "import AppKit, bs4, docx, lxml.etree"
   end
 end

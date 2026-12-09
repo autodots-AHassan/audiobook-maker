@@ -26,13 +26,13 @@ def handle_successful_original(
     converted_originals_dir: Path,
 ) -> str:
     if action == "keep" or action is None:
-        return "Original kept in Books to Convert."
+        return "Original kept in place."
 
     if action == "archive":
         converted_originals_dir.mkdir(parents=True, exist_ok=True)
         destination = unique_destination(converted_originals_dir, source_path.name)
         shutil.move(str(source_path), str(destination))
-        return f"Original moved to Converted Originals as: {destination.name}"
+        return f"Original saved in Converted Originals as {destination.name}"
 
     if action == "trash":
         result = subprocess.run(
@@ -55,14 +55,13 @@ def handle_successful_original(
             return "Original moved to the Bin."
 
         message = (
-            "The audiobook was created, but the original is still present "
-            "and could not be moved to the Bin."
+            "The original is still in its folder. Check that Finder can move it to the Bin."
         )
         if DEBUG.get():
             message += f"\n{result.stderr.strip() or result.stdout.strip()}"
         raise RuntimeError(message)
 
-    return "Original kept in Books to Convert."
+    return "Original kept in place."
 
 
 def find_supported_sources(source_dir: Path) -> list[Path]:

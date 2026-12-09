@@ -2,7 +2,7 @@
 
 Turn PDF, EPUB, DOCX and TXT books into audiobooks using the voices on your Mac.
 Choose a single M4B with chapters, one MP3 per chapter, or both. Audiobook Maker
-runs in Terminal and works with the keyboard and VoiceOver.
+runs in Terminal with keyboard navigation and optional spoken feedback.
 
 ## Install
 
@@ -21,40 +21,49 @@ If you used the old Audiobook Maker installer, follow the [migration steps].
 
 ## Convert a book
 
-1. Run `audiobook`. Press Return to start and follow the prompts. On your first
-   run, choose a project folder, an audio format and what to do with original books.
-2. Put a copy of your book in **Books to Convert**, inside your project folder.
-   If you chose the suggested project folder, this command opens the source folder
-   in Finder.
+Use **Up** and **Down** to move, **Return** to select, **Escape** to go back
+and **r** to repeat the selected item. In long lists such as the voice list,
+type part of a name to search. Delete removes the last search character.
+While you type, **r** is part of the search. Press an arrow key, then **r**
+to repeat the selection. In a text field, type **r** then **Return** to repeat
+the prompt. Paste a standalone lowercase **r** to enter it as text.
+At the reading speed prompt, **r** repeats immediately.
+
+1. Run `audiobook` and select **Choose books**. On the first run, choose a
+   project folder, an audio format and what to do with original books.
+2. Put a copy of your book in **Books to Convert** in that folder. If you
+   accepted the suggested folder, open it in Finder with this command.
 
        open "$HOME/Audiobook Maker/Books to Convert"
 
-3. Run `audiobook` again. Follow the prompts to confirm the book details and
-   start conversion. Terminal tells you where to find the finished audio. The
-   project folder also contains a **Reports** folder.
+3. Run `audiobook` and select a book or **All books**. Review the title, author
+   and opening sections as needed, then choose **Create audiobook** and
+   **Start conversion**. Press Control-C to stop an active conversion.
+4. Terminal tells you where to find the finished audiobook. The project
+   folder also contains **Reports**.
 
 EPUBs must be free of DRM. PDFs need selectable text. To supply cover art,
-put a JPEG or PNG next to the book with the same base name, such as
+put a JPEG or PNG next to the book with the same name, such as
 `My Book.jpg` next to `My Book.txt`.
 
 ## Change settings
 
-Run `audiobook` and choose **2. Change settings**. Choices save as you make
-them. Choose **Reset settings** to reset one preference or all preferences.
+Run `audiobook --settings` or select **Settings** from the main menu. Changes
+save as you make them. When you leave Settings, Audiobook Maker says
+**Settings saved** if you changed anything. Use **Reset settings** to restore
+one preference or all preferences. To view settings, run
+`audiobook --show-settings`.
 
-- **Quiet** shows questions, warnings, errors and results.
-- **Standard** also shows major stages, track progress, elapsed time and an
-  estimate of track time remaining once there is enough data.
-- **Detailed** adds chapter activity, conversion settings and verification.
+- **Quiet** gives you essential messages and results.
+- **Standard** adds progress, elapsed time and an estimate of time remaining.
+- **Detailed** adds chapter-by-chapter results and narration details.
 
 Spoken prompts, spoken progress, spoken completion, the completion sound and
-macOS notifications each have their own switch. Speech and sound start off,
-so VoiceOver can read Terminal without competing with Audiobook Maker's speech.
+macOS notifications have separate switches. With VoiceOver reading Terminal,
+leave app speech off unless you want both voices.
 
-At numbered menus, enter the choice number. At yes-or-no prompts, enter
-`y`, `yes`, `n` or `no`. The prompt tells you when Return accepts a default
-and when `b` goes back, `r` repeats or `q` cancels. A title, author or folder
-field takes the text you type. To interrupt a conversion, press Control–C.
+If your saved project folder is missing, choose **Books and audio**, then
+**Project folder**, and enter the folder where you keep your books.
 
 ## Update or uninstall
 

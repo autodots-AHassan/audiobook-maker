@@ -21,7 +21,7 @@ voice=$(/usr/bin/say -v '?' | awk '/^Samantha/ && !found {
 }')
 test -n "$voice"
 printf 'Chapter One\n\nThis is a short test of audiobook conversion.\n' > "$scratch/sample.txt"
-HOME="$scratch" audiobook --source "$scratch/sample.txt" --author "Homebrew test" \
+HOME="$scratch" AUDIOBOOK_MAKER_SETTINGS_FILE="$scratch/settings.json" audiobook --source "$scratch/sample.txt" --author "Homebrew test" \
     --project-dir "$scratch/project" --voice "$voice" --output both \
     --original keep --notifications off --jobs 2
 test -f "$scratch/sample.txt"
@@ -29,4 +29,4 @@ test -n "$(find "$scratch/project" -name '*.m4b' -type f -print -quit)"
 test -n "$(find "$scratch/project" -name '*.mp3' -type f -print -quit)"
 brew uninstall "$formula"
 brew install "$formula"
-test "$(audiobook --version)" = "v$version"
+test "$(HOME="$scratch" AUDIOBOOK_MAKER_SETTINGS_FILE="$scratch/settings.json" audiobook --version)" = "v$version"

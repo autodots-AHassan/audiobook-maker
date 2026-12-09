@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import os
 import re
 import shutil
 import subprocess
@@ -31,7 +32,15 @@ SAMPLE_RATE = 44100
 SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".docx", ".epub"}
 
 APPLICATION_SUPPORT_DIR = Path.home() / "Library" / "Application Support" / "Audiobook Maker"
-SETTINGS_PATH = APPLICATION_SUPPORT_DIR / "settings.json"
+SOURCE_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_SETTINGS_DIR = (
+    SOURCE_ROOT / ".audiobook-maker-dev"
+    if (SOURCE_ROOT / "pyproject.toml").is_file()
+    else APPLICATION_SUPPORT_DIR
+)
+SETTINGS_PATH = Path(
+    os.environ.get("AUDIOBOOK_MAKER_SETTINGS_FILE") or DEFAULT_SETTINGS_DIR / "settings.json"
+).expanduser()
 DEBUG = ContextVar("debug", default=False)
 TRACK_CANCEL: ContextVar[Optional[Event]] = ContextVar("track_cancel", default=None)
 
@@ -224,7 +233,7 @@ class ExtractedSource:
 
 
 def say(message: str = "") -> None:
-    print(message, flush=True)
+    print("".join(char for char in message if char.isprintable() or char in "\n\t"), flush=True)
 
 
 def run_command(command: list[str], description: str) -> subprocess.CompletedProcess:
@@ -246,9 +255,9 @@ def run_command(command: list[str], description: str) -> subprocess.CompletedPro
                         raise InterruptedError("Track conversion cancelled.")
             result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
     if result.returncode != 0:
-        message = f"Could not complete {description} ({command[0]} exited with status {result.returncode})."
+        message = f"Could not complete {description}."
         if DEBUG.get():
-            message += f"\nCommand: {command!r}\n{result.stderr.strip()}"
+            message += f"\nCommand: {command!r} (status {result.returncode})\n{result.stderr.strip()}"
         raise RuntimeError(message)
     return result
 
@@ -257,11 +266,6 @@ def check_tool(tool_name: str) -> None:
     if shutil.which(tool_name) is not None:
         return
 
-    install_hints = {
-        "ffmpeg": "Install it with: brew install ffmpeg",
-        "ffprobe": "Install it with: brew install ffmpeg",
-        "pdftotext": "Install it with: brew install poppler",
-        "say": "The macOS 'say' command could not be found. Audiobook Maker requires macOS.",
-    }
-    hint = install_hints.get(tool_name, f"Install '{tool_name}' and make sure it is on your PATH.")
-    raise RuntimeError(f"Missing required tool: {tool_name}. {hint}")
+    if tool_name == "say":
+        raise RuntimeError("The macOS speech service is unavailable. Try restarting your Mac.")
+    raise RuntimeError("A component needed for conversion is missing. Reinstall Audiobook Maker with Homebrew.")

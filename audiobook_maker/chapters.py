@@ -485,26 +485,23 @@ def classify_front_section(section: Section) -> str:
     return "unknown"
 
 
-def review_front_matter(front_sections: list[Section]) -> list[Section]:
-
-    decisions = []
-    while len(decisions) < len(front_sections):
-        index = len(decisions)
+def review_front_matter(front_sections: list[Section], decisions: list[bool]) -> None:
+    index = 0
+    while index < len(front_sections):
         section = front_sections[index]
         prompt = (
-            f"Front matter section {index + 1} of {len(front_sections)}. "
-            f"{section.heading or 'Opening Material'}. "
-            f"Assessment: {classify_front_section(section)}. "
-            f"Preview: {preview_text(section.text)}. Keep this section?"
+            f"Opening section {index + 1} of {len(front_sections)}. "
+            f"{section.heading or 'Opening material'}. {preview_text(section.text)}"
         )
         try:
-            decisions.append(confirm(prompt))
+            decisions[index] = confirm(prompt, default=decisions[index],
+                                       yes="Include this section", no="Leave this section out")
         except GoBack:
-            if decisions:
-                decisions.pop()
-            else:
+            if index == 0:
                 raise
-    return [section for section, keep in zip(front_sections, decisions) if keep]
+            index -= 1
+        else:
+            index += 1
 
 
 def split_book_text(text: str) -> tuple[list[Section], list[Section], str]:

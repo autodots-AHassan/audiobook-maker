@@ -120,9 +120,9 @@ def test_real_conversion_with_chapters_and_cover(tmp_path, native_voice, kind):
         "quiet", "--debug", *args,
     ]
     run = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                         env={**os.environ, "HOME": str(home)}, timeout=120)
+                         env={**os.environ, "HOME": str(home), "AUDIOBOOK_MAKER_SETTINGS_FILE": str(home / "settings.json")}, timeout=120)
     assert run.returncode == 0, run.stdout + run.stderr
-    assert "Run complete." in run.stdout and "Creating" not in run.stdout
+    assert f"{title} is ready." in run.stdout and "Recording the chapters" not in run.stdout
     assert source.exists()
     assert not list(home.rglob("settings.json"))
 
@@ -149,5 +149,41 @@ def test_real_conversion_with_chapters_and_cover(tmp_path, native_voice, kind):
     else:
         assert len(m4b_info["chapters"]) >= 2
     report, = (project / "Reports").glob("*.txt")
-    assert "M4B cover art embedded: yes" in report.read_text(encoding="utf-8")
-    assert "Track processing workers: 2" in report.read_text(encoding="utf-8")
+    assert "The M4B includes a cover image." in report.read_text(encoding="utf-8")
+    assert "Chapters processed at once: 2" in report.read_text(encoding="utf-8")
+
+
+def test_control_c_during_speech_start_preserves_original(tmp_path, native_voice):
+    import select
+    import signal
+    import time
+
+    source = tmp_path / "Long book.txt"
+    paragraph = "The boats crossed the harbour at sunrise. " * 1600
+    source.write_text(f"Chapter One\n\n{paragraph}\n\nChapter Two\n\n{paragraph}")
+    project = tmp_path / "project"
+    command = [
+        sys.executable, "-m", "audiobook_maker", "--source", str(source),
+        "--project-dir", str(project), "--output", "both", "--original", "archive",
+        "--voice", native_voice, "--jobs", "2", "--notifications", "off",
+    ]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+        try:
+            message = b""
+            deadline = time.monotonic() + 20
+            while b"Recording the chapters." not in message and time.monotonic() < deadline:
+                if select.select([process.stdout], [], [], 0.1)[0]:
+                    new = os.read(process.stdout.fileno(), 4096)
+                    if not new:
+                        break
+                    message += new
+            assert b"Recording the chapters." in message, message.decode()
+            process.send_signal(signal.SIGINT)
+            output, _ = process.communicate(timeout=20)
+            assert process.returncode == 130 and b"Cancelled." in output, output.decode()
+        finally:
+            if process.poll() is None:
+                process.kill()
+    assert source.exists()
+    assert not list(project.rglob("*.mp3"))
+    assert not list(project.rglob("*.m4b"))
