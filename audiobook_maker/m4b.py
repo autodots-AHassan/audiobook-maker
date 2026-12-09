@@ -11,12 +11,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Mapping, Optional, Sequence
 
+from .common import DEBUG
+
 
 @dataclass(frozen=True)
 class M4BChapter:
     title: str
 
     audio_path: Path
+
+    duration_seconds: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -71,7 +75,7 @@ def _run(
 
         raise M4BError(
             f"{description} failed with exit code {result.returncode}."
-            + (f"\n{details}" if details else "")
+            + (f"\n{details}" if details and DEBUG.get() else "")
         )
 
     return result
@@ -496,7 +500,11 @@ def create_m4b(
         if not Path(chapter.audio_path).is_file():
             raise M4BError(f"Chapter audio does not exist: {chapter.audio_path}")
 
-    durations = [get_audio_duration(Path(chapter.audio_path)) for chapter in chapter_list]
+    durations = [
+        chapter.duration_seconds if chapter.duration_seconds is not None
+        else get_audio_duration(Path(chapter.audio_path))
+        for chapter in chapter_list
+    ]
 
     metadata = _normalise_metadata(
         title=title,

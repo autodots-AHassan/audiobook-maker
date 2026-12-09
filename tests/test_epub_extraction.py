@@ -1,56 +1,14 @@
 from pathlib import Path
-from types import SimpleNamespace
 
 from audiobook_maker import extractors
 
 
-class FakeItem:
-    def __init__(self, item_id: str, name: str, html: str, item_type: int = 9):
-
-        self.id = item_id
-
-        self._name = name
-
-        self._html = html.encode("utf-8")
-
-        self._type = item_type
-
-    def get_name(self):
-
-        return self._name
-
-    def get_content(self):
-
-        return self._html
-
-    def get_type(self):
-
-        return self._type
+def document(item_id: str, name: str, html: str):
+    return extractors.EpubDocument(item_id, name, html.encode("utf-8"), False)
 
 
-class FakeBook:
-    def __init__(self, items, spine, toc, metadata=None):
-
-        self._items = {item.id: item for item in items}
-
-        self.spine = spine
-
-        self.toc = toc
-
-        self._metadata = metadata or {}
-
-    def get_item_with_id(self, item_id):
-
-        return self._items.get(item_id)
-
-    def get_metadata(self, namespace, name):
-
-        return self._metadata.get((namespace, name), [])
-
-
-def toc_entry(title: str, href: str):
-
-    return SimpleNamespace(title=title, href=href)
+def book_with_documents(items, toc, title=None, author=None):
+    return extractors.EpubBook(items, toc, title, author, None)
 
 
 def test_multi_anchor_epub_uses_toc_anchors(monkeypatch):
@@ -77,15 +35,14 @@ def test_multi_anchor_epub_uses_toc_anchors(monkeypatch):
 
     """
 
-    item = FakeItem("book", "book.xhtml", html)
+    item = document("book", "book.xhtml", html)
 
-    book = FakeBook(
+    book = book_with_documents(
         [item],
-        [("book", "yes")],
         [
-            toc_entry("Chapter I", "book.xhtml#chapter-1"),
-            toc_entry("Chapter II", "book.xhtml#chapter-2"),
-            toc_entry("Chapter III", "book.xhtml#chapter-3"),
+            ("Chapter I", "book.xhtml#chapter-1"),
+            ("Chapter II", "book.xhtml#chapter-2"),
+            ("Chapter III", "book.xhtml#chapter-3"),
         ],
     )
 
@@ -117,41 +74,36 @@ def test_multi_anchor_epub_uses_toc_anchors(monkeypatch):
 def test_extract_epub_text_uses_one_document_per_chapter_structure(monkeypatch, tmp_path):
 
     items = [
-        FakeItem("front", "front.xhtml", "<html><body><p>Dedication text.</p></body></html>"),
-        FakeItem(
+        document("front", "front.xhtml", "<html><body><p>Dedication text.</p></body></html>"),
+        document(
             "c1",
             "chapter1.xhtml",
             "<html><body><h1>Chapter One</h1><p>" + "word " * 100 + "</p></body></html>",
         ),
-        FakeItem(
+        document(
             "c2",
             "chapter2.xhtml",
             "<html><body><h1>Chapter Two</h1><p>" + "word " * 100 + "</p></body></html>",
         ),
-        FakeItem(
+        document(
             "c3",
             "chapter3.xhtml",
             "<html><body><h1>Chapter Three</h1><p>" + "word " * 100 + "</p></body></html>",
         ),
     ]
 
-    book = FakeBook(
+    book = book_with_documents(
         items,
-        [("front", "yes"), ("c1", "yes"), ("c2", "yes"), ("c3", "yes")],
         [
-            toc_entry("Chapter One", "chapter1.xhtml"),
-            toc_entry("Chapter Two", "chapter2.xhtml"),
-            toc_entry("Chapter Three", "chapter3.xhtml"),
+            ("Chapter One", "chapter1.xhtml"),
+            ("Chapter Two", "chapter2.xhtml"),
+            ("Chapter Three", "chapter3.xhtml"),
         ],
-        {
-            ("DC", "title"): [("Test Book", {})],
-            ("DC", "creator"): [("Test Author", {})],
-        },
+        "Test Book",
+        "Test Author",
     )
 
-    monkeypatch.setattr(extractors.ebook_epub, "read_epub", lambda path: book)
-
-    monkeypatch.setattr(extractors, "find_epub_cover_art", lambda source, parsed: None)
+    monkeypatch.setattr(extractors, "_read_epub", lambda path: book)
 
     output = tmp_path / "book.txt"
 
@@ -190,17 +142,14 @@ def test_extract_epub_text_falls_back_to_heading_mode(monkeypatch, tmp_path):
 
     """
 
-    item = FakeItem("book", "book.xhtml", html)
+    item = document("book", "book.xhtml", html)
 
-    book = FakeBook(
+    book = book_with_documents(
         [item],
-        [("book", "yes")],
         [],
     )
 
-    monkeypatch.setattr(extractors.ebook_epub, "read_epub", lambda path: book)
-
-    monkeypatch.setattr(extractors, "find_epub_cover_art", lambda source, parsed: None)
+    monkeypatch.setattr(extractors, "_read_epub", lambda path: book)
 
     output = tmp_path / "book.txt"
 

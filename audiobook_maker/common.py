@@ -3,22 +3,16 @@
 import re
 import shutil
 import subprocess
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Event
 from typing import Optional
 
 try:
     import docx
 except ImportError:
     docx = None
-
-try:
-    from ebooklib import ITEM_DOCUMENT, ITEM_IMAGE
-    from ebooklib import epub as ebook_epub
-except ImportError:
-    ebook_epub = None
-    ITEM_DOCUMENT = None
-    ITEM_IMAGE = None
 
 try:
     from bs4 import BeautifulSoup
@@ -38,6 +32,8 @@ SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".docx", ".epub"}
 
 APPLICATION_SUPPORT_DIR = Path.home() / "Library" / "Application Support" / "Audiobook Maker"
 SETTINGS_PATH = APPLICATION_SUPPORT_DIR / "settings.json"
+DEBUG = ContextVar("debug", default=False)
+TRACK_CANCEL: ContextVar[Optional[Event]] = ContextVar("track_cancel", default=None)
 
 
 @dataclass(frozen=True)
@@ -180,6 +176,12 @@ class Settings:
     original_action: Optional[str] = None
 
     project_dir: Optional[Path] = None
+    verbosity: str = "standard"
+    spoken_prompts: bool = False
+    spoken_progress: bool = False
+    spoken_completion: bool = False
+    completion_sound: bool = False
+    notifications: bool = True
 
 
 @dataclass(frozen=True)
@@ -226,13 +228,28 @@ def say(message: str = "") -> None:
 
 
 def run_command(command: list[str], description: str) -> subprocess.CompletedProcess:
-    result = subprocess.run(command, text=True, capture_output=True)
+    cancelled = TRACK_CANCEL.get()
+    if cancelled is None:
+        result = subprocess.run(command, text=True, capture_output=True)
+    else:
+        with subprocess.Popen(
+            command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        ) as process:
+            while True:
+                try:
+                    stdout, stderr = process.communicate(timeout=0.1)
+                    break
+                except subprocess.TimeoutExpired:
+                    if cancelled.is_set():
+                        process.kill()
+                        process.communicate()
+                        raise InterruptedError("Track conversion cancelled.")
+            result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
     if result.returncode != 0:
-        raise RuntimeError(
-            f"Command failed while doing: {description}\n\n"
-            f"Command: {' '.join(command)}\n\n"
-            f"Error:\n{result.stderr.strip()}"
-        )
+        message = f"Could not complete {description} ({command[0]} exited with status {result.returncode})."
+        if DEBUG.get():
+            message += f"\nCommand: {command!r}\n{result.stderr.strip()}"
+        raise RuntimeError(message)
     return result
 
 

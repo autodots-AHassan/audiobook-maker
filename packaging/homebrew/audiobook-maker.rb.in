@@ -1,0 +1,74 @@
+class AudiobookMaker < Formula
+  include Language::Python::Virtualenv
+
+  desc "Accessible audiobook converter using macOS voices"
+  homepage "https://github.com/sitinox/audiobook-maker"
+  url "@SOURCE_URL@"
+  version "@VERSION@"
+  sha256 "@SOURCE_SHA256@"
+  license "MIT"
+
+  depends_on :macos
+  depends_on "ffmpeg"
+  depends_on "poppler"
+  depends_on "python@3.14"
+
+  resource "setuptools" do
+    url "https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl", using: :nounzip
+    sha256 "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"
+  end
+
+  resource "beautifulsoup4" do
+    url "https://files.pythonhosted.org/packages/88/c6/92fcd42f1ba33e1184263f25bfabf3d27c383410470f169e4b8163bf9c17/beautifulsoup4-4.15.0-py3-none-any.whl", using: :nounzip
+    sha256 "d6f88de62e1d4e38ecb1077eb9724cd0eff29d2a08ca16a401e9b9e93f117cf9"
+  end
+
+  resource "lxml" do
+    url "https://files.pythonhosted.org/packages/c3/11/41063470d6151c5dd2c9d716f8b21f1502f4a73fc01f52dbbec46474fdeb/lxml-6.2.1-cp314-cp314-macosx_10_15_universal2.whl", using: :nounzip
+    sha256 "5358dd5661a33aaf60022f2a2367d9296a788f3f2e2560dbcdbefb6d88fefbd3"
+  end
+
+  resource "pyobjc-core" do
+    url "https://files.pythonhosted.org/packages/1d/91/3022d410b18feb976ddd76ebc996f876de19d0e8aba9666ad7709048863f/pyobjc_core-13.1-cp314-cp314-macosx_10_15_universal2.whl", using: :nounzip
+    sha256 "46f7e1cbc9280c2ec6affb8d7ff463912c8f19b4718ae94add0f392340180125"
+  end
+
+  resource "pyobjc-framework-cocoa" do
+    url "https://files.pythonhosted.org/packages/13/ce/c98b78f33937457d46c74cf696e2fd6d9f295c1f65bb45be039bef2ee8ca/pyobjc_framework_cocoa-13.1-cp314-cp314-macosx_10_15_universal2.whl", using: :nounzip
+    sha256 "72f64c1990c424ccaa5ebc3014860220003b28269c41e35b0ad9f104e84baa43"
+  end
+
+  resource "python-docx" do
+    url "https://files.pythonhosted.org/packages/d0/00/1e03a4989fa5795da308cd774f05b704ace555a70f9bf9d3be057b680bcf/python_docx-1.2.0-py3-none-any.whl", using: :nounzip
+    sha256 "3fd478f3250fbbbfd3b94fe1e985955737c145627498896a8a6bf81f4baf66c7"
+  end
+
+  resource "soupsieve" do
+    url "https://files.pythonhosted.org/packages/e6/50/3ff53ec2d16bac3a7b21def7c2773a32a5aebe45d01c6adf96b685cb6504/soupsieve-4.1.4-py3-none-any.whl", using: :nounzip
+    sha256 "03bbb16915c1e13a4746fdc84a97e5999888aae3208516604d7bfc786aba0aef"
+  end
+
+  resource "typing-extensions" do
+    url "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl", using: :nounzip
+    sha256 "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+  end
+
+  def install
+    # Pin each dependency, including universal2 wheels for the native Python modules.
+    ENV["PIP_NO_INDEX"] = "1"
+    venv = virtualenv_create(libexec, "python3.14", system_site_packages: false)
+    resources.each do |package|
+      package.stage { venv.pip_install(package.downloader.basename, build_isolation: false) }
+    end
+    venv.pip_install buildpath, build_isolation: false
+    tools = "#{Formula["ffmpeg"].opt_bin}:#{Formula["poppler"].opt_bin}"
+    (bin/"audiobook").write_env_script libexec/"bin/audiobook", PATH: "#{tools}:$PATH"
+  end
+
+  test do
+    ENV["HOME"] = testpath.to_s
+    assert_equal "v#{version}", shell_output("#{bin}/audiobook --version").strip
+    assert_match "--verbosity", shell_output("#{bin}/audiobook --help")
+    system libexec/"bin/python", "-c", "import AppKit, bs4, docx, lxml.etree"
+  end
+end

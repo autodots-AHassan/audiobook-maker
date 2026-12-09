@@ -1,199 +1,78 @@
 # Audiobook Maker
 
-[![CI](https://github.com/sitinox/audiobook-maker/actions/workflows/ci.yml/badge.svg)](https://github.com/sitinox/audiobook-maker/actions/workflows/ci.yml)
+Turn PDF, EPUB, DOCX and TXT books into audiobooks using the voices on your Mac.
+Choose a single M4B with chapters, one MP3 per chapter, or both. Audiobook Maker
+runs in Terminal and works with the keyboard and VoiceOver.
 
-Audiobook Maker is an accessible macOS command-line application that converts DRM-free PDF, TXT, DOCX, and EPUB books into chaptered MP3 audiobooks, single-file M4B audiobooks, or both.
+## Install
 
-It is designed for keyboard and VoiceOver use.
+1. Open Terminal. Press Command–Space, type **Terminal**, then press Return.
+2. If you need Homebrew, follow the [Homebrew installation instructions].
+   At the end, follow any **Next steps** that Homebrew prints.
+3. In Terminal, paste this command and press Return.
 
-## Terminal preview
+       brew install sitinox/tap/audiobook-maker
 
-![Audiobook Maker running in macOS Terminal, showing version 1.0.0, the configured project folder, one EPUB source book, and output-format choices.](docs/terminal-demo.svg)
+4. Check the installed version.
 
-## Main features
+       audiobook --version
 
-- Converts PDF, TXT, DOCX, and DRM-free EPUB books.
-- Creates separately tagged MP3 chapters, one chaptered M4B, or both.
-- Embeds chapters, title, author, narrator, cover art, and other metadata.
-- Reviews front matter and suggests titles and authors before conversion.
-- Supports fully non-interactive conversion for scripts and repeatable workflows.
-- Processes independent tracks concurrently, using the machine's CPU cores by default.
-- Uses the native macOS speech API directly, with the `say` command as a fallback.
-- Uses EPUB artwork, companion images, PDF first-page artwork, or suitable DOCX images when available.
-- Estimates audiobook duration and verifies completed audio.
-- Produces a conversion report for each book.
-- Provides spoken and macOS completion notifications.
-- Lets users keep, archive, uniquely rename, or move successfully converted originals to the Bin.
-- Protects existing output and source books when conversion fails or is cancelled.
-- Lets users choose where the Audiobook Maker project folder is stored.
-- Includes a repeatable macOS installer and matching uninstaller.
+If you used the old Audiobook Maker installer, follow the [migration steps].
 
-## Requirements
+## Convert a book
 
-Audiobook Maker supports macOS and Python 3.9 through 3.14.
+1. Run `audiobook`. Press Return to start and follow the prompts. On your first
+   run, choose a project folder, an audio format and what to do with original books.
+2. Put a copy of your book in **Books to Convert**, inside your project folder.
+   If you chose the suggested project folder, this command opens the source folder
+   in Finder.
 
-It requires:
+       open "$HOME/Audiobook Maker/Books to Convert"
 
-- Python 3.9 or newer;
-- ffmpeg and ffprobe;
-- Poppler, including `pdftotext`;
-- the Python packages declared in `pyproject.toml`.
+3. Run `audiobook` again. Follow the prompts to confirm the book details and
+   start conversion. Terminal tells you where to find the finished audio. The
+   project folder also contains a **Reports** folder.
 
-Speech synthesis uses the native macOS speech API and falls back to the built-in
-`say` command when needed. Desktop notifications use `say` and `osascript`.
+EPUBs must be free of DRM. PDFs need selectable text. To supply cover art,
+put a JPEG or PNG next to the book with the same base name, such as
+`My Book.jpg` next to `My Book.txt`.
 
-## Installation
+## Change settings
 
-### Simple macOS installer
+Run `audiobook` and choose **2. Change settings**. Choices save as you make
+them. Choose **Reset settings** to reset one preference or all preferences.
 
-Download these files from the latest GitHub release:
+- **Quiet** shows questions, warnings, errors and results.
+- **Standard** also shows major stages, track progress, elapsed time and an
+  estimate of track time remaining once there is enough data.
+- **Detailed** adds chapter activity, conversion settings and verification.
 
-- `Install Audiobook Maker.command`
-- `Uninstall Audiobook Maker.command`
+Spoken prompts, spoken progress, spoken completion, the completion sound and
+macOS notifications each have their own switch. Speech and sound start off,
+so VoiceOver can read Terminal without competing with Audiobook Maker's speech.
 
-Open `Install Audiobook Maker.command`. The installer:
+At numbered menus, enter the choice number. At yes-or-no prompts, enter
+`y`, `yes`, `n` or `no`. The prompt tells you when Return accepts a default
+and when `b` goes back, `r` repeats or `q` cancels. A title, author or folder
+field takes the text you type. To interrupt a conversion, press Control–C.
 
-- checks that it is running on macOS;
-- installs Python, ffmpeg, and Poppler with Homebrew when required;
-- creates a private Python environment in `~/Library/Application Support/Audiobook Maker`;
-- installs the `audiobook` command in `~/.local/bin`;
-- adds that command folder to the Terminal PATH once;
-- verifies the installed version.
+## Update or uninstall
 
-The installer is safe to run again when updating or repairing the installation.
+To update Audiobook Maker, run these two commands.
 
-If macOS blocks the downloaded installer, open System Settings, choose Privacy & Security, and allow the installer to run.
+    brew update
+    brew upgrade sitinox/tap/audiobook-maker
 
-After installation, open a new Terminal window and run:
+To remove Audiobook Maker, run this command. Your settings and project files
+stay on your Mac for a future reinstall.
 
-    audiobook
+    brew uninstall sitinox/tap/audiobook-maker
 
-To uninstall the program, open `Uninstall Audiobook Maker.command`. The uninstaller removes the managed command and Python environment but preserves settings, source books, finished audiobooks, chapter text, extracted text, and reports.
+See the [command-line guide] for unattended conversion, or run `audiobook --help`.
+For release notes, see the [changelog]. Audiobook Maker uses the [MIT licence].
 
-### Install from source
-
-Developers can install from a local checkout:
-
-    git clone https://github.com/sitinox/audiobook-maker.git
-    cd audiobook-maker
-    python3 -m venv .venv
-    source .venv/bin/activate
-    python -m pip install .
-
-Run it with:
-
-    audiobook
-
-## Basic use
-
-1. Run `audiobook`.
-2. Choose or confirm the project folder when prompted.
-3. Put a DRM-free PDF, TXT, DOCX, or EPUB book in its `Books to Convert` folder.
-4. Run `audiobook` again.
-5. Follow the spoken and written prompts.
-
-Audiobook Maker guides you through output format, voice, speech rate, bitrate, title, author, front matter, and original-file handling.
-
-Useful commands:
-
-    audiobook --help
-    audiobook --settings
-    audiobook --changelog
-    audiobook --version
-
-## Non-interactive use
-
-Use `--non-interactive` or its `--yes` alias to run without prompts.
-
-Process one explicit source file:
-
-    audiobook \
-      --source "/path/to/Book.epub" \
-      --non-interactive \
-      --title "Book Title" \
-      --author "Author Name" \
-      --front-matter skip \
-      --output both \
-      --original archive \
-      --project-dir "$HOME/Audiobook Maker"
-
-Process every supported file in the configured `Books to Convert` folder:
-
-    audiobook --all --non-interactive
-
-Available overrides include:
-
-- `--title` and `--author`;
-- `--front-matter keep|skip`;
-- `--output mp3|m4b|both`;
-- `--original keep|archive|trash`;
-- `--project-dir`;
-- `--voice`, `--rate`, and `--bitrate`;
-- `--jobs N` to limit concurrent track processing (`--jobs 1` disables parallelism);
-- `--force`.
-
-In non-interactive mode, Audiobook Maker uses command-line values first, then saved settings and detected metadata. It fails clearly instead of falling back to a prompt when required configuration is missing.
-
-## Supported formats
-
-### Input
-
-- PDF
-- TXT
-- DOCX
-- DRM-free EPUB
-
-### Output
-
-**MP3:** a folder containing separately tagged chapter files.
-
-**M4B:** one audiobook containing embedded chapter markers and metadata.
-
-**Both:** an M4B audiobook plus MP3 chapters in an `MP3` subfolder.
-
-## Cover art
-
-Audiobook Maker can use:
-
-- artwork stored inside an EPUB;
-- a companion image with the same filename as the source book;
-- suitable artwork from the first page of a PDF;
-- a suitable early embedded image from a DOCX file.
-
-Companion artwork takes priority over automatically detected artwork. Books without usable artwork can still be converted.
-
-## Accessibility
-
-Audiobook Maker was developed for keyboard and VoiceOver use.
-
-Interactive prompts are written to Terminal and spoken aloud. Choices can be repeated by typing `r`, and completion is announced with speech and a macOS notification.
-
-The non-interactive mode avoids prompts entirely and is suitable for scripts, shortcuts, and repeatable automated workflows.
-
-The interface avoids requiring mouse interaction and keeps important progress and error information available as Terminal text.
-
-## File safety
-
-Audiobook Maker stages new MP3 and M4B output before replacing existing files. Failed or cancelled conversions do not publish partial output or trigger handling of the original source book.
-
-Settings are written atomically, damaged settings files are preserved for inspection, and temporary conversion files are cleaned after successful, failed, and cancelled operations.
-
-## Current limitations
-
-- Audiobook Maker is macOS-only.
-- It does not remove or bypass DRM.
-- PDF chapter detection depends on the structure and quality of extracted text.
-- Scanned image-only PDFs require OCR before conversion.
-- Unusually structured books may need manual chapter or front-matter decisions.
-- Speech generation depends on voices supplied by macOS.
-
-## Documentation
-
-- [Development and contribution guidance](CONTRIBUTING.md)
-- [Release history](CHANGELOG.md)
-- [Licence](LICENSE)
-- [Bugs and feature requests](https://github.com/sitinox/audiobook-maker/issues)
-
-## Licence
-
-Audiobook Maker is free software licensed under the GNU General Public License version 3 or any later version.
+[Homebrew installation instructions]: https://brew.sh/
+[migration steps]: docs/migration.md
+[command-line guide]: docs/command-line.md
+[changelog]: CHANGELOG.md
+[MIT licence]: LICENSE

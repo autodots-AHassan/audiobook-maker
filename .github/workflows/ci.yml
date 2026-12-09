@@ -58,3 +58,27 @@ jobs:
 
       - name: Check build output
         run: test -n "$(find dist -maxdepth 1 -type f -name "*.whl" -print -quit)" && test -n "$(find dist -maxdepth 1 -type f -name "*.tar.gz" -print -quit)"
+
+  homebrew:
+    name: Homebrew on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Build and test the Homebrew candidate
+        run: |
+          set -euo pipefail
+          python -m pip install build
+          python -m build --sdist
+          version=$(python -c 'from audiobook_maker import __version__; print(__version__)')
+          archive="$PWD/dist/audiobook_maker-$version.tar.gz"
+          bash packaging/homebrew/test-formula.sh "$version" "file://$archive" "$archive"

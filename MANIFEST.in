@@ -1,5 +1,6 @@
 
 include LICENSE
+include THIRD-PARTY-NOTICES.md
 
 include README.md
 

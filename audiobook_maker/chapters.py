@@ -8,10 +8,9 @@ from .common import (
     LIKELY_REMOVE_RE,
     MAIN_HEADING_PATTERN,
     Section,
-    say,
 )
 from .extractors import epub_heading_is_weak
-from .settings import ask
+from .settings import GoBack, confirm
 from .text_utils import preview_text, word_count
 
 
@@ -488,52 +487,24 @@ def classify_front_section(section: Section) -> str:
 
 def review_front_matter(front_sections: list[Section]) -> list[Section]:
 
-    if not front_sections:
-        return []
-
-    kept = []
-
-    for index, section in enumerate(
-        front_sections,
-        start=1,
-    ):
-        while True:
-            assessment = classify_front_section(section)
-
-            say(f"Front matter section {index} of {len(front_sections)}.")
-
-            say(f"Heading: {section.heading or 'Opening Material'}.")
-
-            say(f"Assessment: {assessment}.")
-
-            say(f"Preview: {preview_text(section.text)}")
-
-            answer = (
-                ask("Type y to keep this section, n to remove it, or r to repeat.").strip().lower()
-            )
-
-            if answer in {
-                "y",
-                "yes",
-                "keep",
-            }:
-                kept.append(section)
-
-                break
-
-            if answer in {
-                "n",
-                "no",
-                "remove",
-            }:
-                break
-
-            if answer == "r":
-                continue
-
-            say("Please type y, n, or r.")
-
-    return kept
+    decisions = []
+    while len(decisions) < len(front_sections):
+        index = len(decisions)
+        section = front_sections[index]
+        prompt = (
+            f"Front matter section {index + 1} of {len(front_sections)}. "
+            f"{section.heading or 'Opening Material'}. "
+            f"Assessment: {classify_front_section(section)}. "
+            f"Preview: {preview_text(section.text)}. Keep this section?"
+        )
+        try:
+            decisions.append(confirm(prompt))
+        except GoBack:
+            if decisions:
+                decisions.pop()
+            else:
+                raise
+    return [section for section, keep in zip(front_sections, decisions) if keep]
 
 
 def split_book_text(text: str) -> tuple[list[Section], list[Section], str]:

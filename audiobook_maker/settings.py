@@ -1,6 +1,7 @@
 import json
 import subprocess
 import tempfile
+from dataclasses import fields
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -11,11 +12,38 @@ from .common import (
     DEFAULT_VOICE,
     MAX_SPEECH_RATE,
     MIN_SPEECH_RATE,
-    SAMPLE_RATE,
     SETTINGS_PATH,
     Settings,
     say,
 )
+from .notifications import PROMPT_OVERRIDE, PROMPT_SETTINGS, Speech
+
+VERBOSITY_LEVELS = ("quiet", "standard", "detailed")
+FEEDBACK_LABELS = {
+    "spoken_prompts": "Spoken prompts",
+    "spoken_progress": "Spoken progress",
+    "spoken_completion": "Spoken completion",
+    "completion_sound": "Completion sound",
+    "notifications": "macOS notifications",
+}
+SETTING_LABELS = {
+    "project_dir": "Project folder",
+    "voice": "Narration voice",
+    "rate": "Speech rate",
+    "bitrate": "MP3 bitrate",
+    "output_format": "Output format",
+    "original_action": "Original files",
+    "verbosity": "Verbosity",
+    **FEEDBACK_LABELS,
+}
+
+
+class QuitRequested(Exception):
+    pass
+
+
+class GoBack(Exception):
+    pass
 
 
 def get_installed_voices() -> list[str]:
@@ -50,22 +78,12 @@ def choose_installed_voice(current_voice: Optional[str] = None) -> str:
     if current_voice and current_voice not in voices:
         say(f'The saved voice "{current_voice}" is not available on this Mac.')
 
-    while True:
-        say("")
-        say("Voices available on this Mac:")
-        for number, voice in enumerate(voices, start=1):
-            say(f"{number}. {voice}")
-
-        choice = ask("Type the number of the voice you want, or type r to repeat the list.").lower()
-
-        if choice == "r":
-            continue
-        if choice.isdigit():
-            number = int(choice)
-            if 1 <= number <= len(voices):
-                return voices[number - 1]
-
-        say("Please type one of the numbers in the list, or type r.")
+    return str(_choose_numbered_option(
+        "Voices available on this Mac.",
+        [(str(number), voice, voice) for number, voice in enumerate(voices, start=1)],
+        "Enter a voice number.",
+        "Choose a number from the list.",
+    ))
 
 
 def check_voice(voice: str) -> str:
@@ -98,6 +116,16 @@ def load_settings() -> Settings:
 
     try:
         data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Settings must be a JSON object.")
+        defaults = Settings()
+        feedback = {
+            key: data[key] if type(data.get(key)) is bool else getattr(defaults, key)
+            for key in FEEDBACK_LABELS
+        }
+        verbosity = data.get("verbosity")
+        if verbosity not in VERBOSITY_LEVELS:
+            verbosity = defaults.verbosity
         original_action = data.get("original_action")
         if original_action not in {"keep", "archive", "trash"}:
             original_action = None
@@ -124,6 +152,8 @@ def load_settings() -> Settings:
             output_format=output_format,
             original_action=original_action,
             project_dir=project_dir,
+            verbosity=verbosity,
+            **feedback,
         )
     except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
         backup_path = _corrupt_settings_backup_path()
@@ -143,22 +173,11 @@ def load_settings() -> Settings:
 
 def save_settings(settings: Settings) -> None:
     SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    payload = (
-        json.dumps(
-            {
-                "voice": settings.voice,
-                "rate": _valid_rate(settings.rate),
-                "bitrate": settings.bitrate,
-                "output_format": settings.output_format,
-                "original_action": settings.original_action,
-                "project_dir": (
-                    str(settings.project_dir) if settings.project_dir is not None else None
-                ),
-            },
-            indent=2,
-        )
-        + "\n"
-    )
+    values = {field.name: getattr(settings, field.name) for field in fields(settings)}
+    values["rate"] = _valid_rate(settings.rate)
+    if settings.project_dir is not None:
+        values["project_dir"] = str(settings.project_dir)
+    payload = json.dumps(values, indent=2) + "\n"
 
     temporary_path: Optional[Path] = None
     try:
@@ -196,17 +215,21 @@ def _choose_numbered_option(
     *,
     default: object = None,
     allow_default: bool = False,
+    allow_back: bool = True,
 ) -> object:
     """Speak a numbered menu and return the selected value."""
     choices = {number: value for number, _label, value in options}
 
     while True:
-        say("")
-        say(introduction)
-        for number, label, _value in options:
-            say(f"{number}. {label}")
-
-        choice = ask(prompt).lower()
+        lines = [introduction, *(f"{number}. {label}" for number, label, _ in options)]
+        shortcuts = "Type r to repeat or q to quit."
+        if allow_back:
+            shortcuts = "Type b to go back, r to repeat, or q to quit."
+        choice = ask("\n".join([*lines, prompt, shortcuts])).lower()
+        if choice == "q":
+            raise QuitRequested
+        if choice == "b" and allow_back:
+            raise GoBack
         if choice == "r":
             continue
         if allow_default and choice == "":
@@ -226,8 +249,8 @@ def choose_output_format() -> str:
                 ("2", "Chapterised M4B.", "m4b"),
                 ("3", "Both MP3 chapters and M4B.", "both"),
             ],
-            "Type 1, 2, or 3, or type r to repeat the choices.",
-            "Please type 1, 2, 3, or r.",
+            "Choose a number.",
+            "Choose a number from the list.",
         )
     )
 
@@ -250,8 +273,8 @@ def choose_original_action() -> str:
                 ("2", "Move it to Converted Originals. Recommended.", "archive"),
                 ("3", "Move it to the Bin.", "trash"),
             ],
-            "Type 1, 2, or 3, or type r to repeat the choices.",
-            "Please type 1, 2, 3, or r.",
+            "Choose a number.",
+            "Choose a number from the list.",
         )
     )
 
@@ -270,11 +293,8 @@ def choose_run_original_action(default_action: str) -> str:
                 ("3", "Move every successful original to the Bin for this run.", "trash"),
                 ("4", "Ask me after each successful book.", "ask"),
             ],
-            (
-                "Press Enter, type 1, 2, 3, or 4, or type r to repeat the choices. "
-                f"Press Enter to use: {original_action_description(default_action)}."
-            ),
-            "Please press Enter, type 1, 2, 3, 4, or r.",
+            f"Choose a number or press Enter to use: {original_action_description(default_action)}.",
+            "Choose a number from the list.",
             default=default_action,
             allow_default=True,
         )
@@ -300,8 +320,8 @@ def choose_book_original_action(book_name: str) -> tuple[str, bool]:
             ),
             ("6", "Move this and all remaining successful originals to the Bin.", ("trash", True)),
         ],
-        "Type 1, 2, 3, 4, 5, or 6, or type r to repeat the choices.",
-        "Please type 1, 2, 3, 4, 5, 6, or r.",
+        "Choose a number.",
+        "Choose a number from 1 to 6.",
     )
     if not isinstance(result, tuple):
         raise RuntimeError("Unexpected original-file action selection.")
@@ -310,231 +330,174 @@ def choose_book_original_action(book_name: str) -> tuple[str, bool]:
 
 def ask(prompt: str) -> str:
     say(prompt)
-    return input().strip()
+    settings = PROMPT_SETTINGS.get()
+    override = PROMPT_OVERRIDE.get()
+    spoken = override if override is not None else settings is not None and settings.spoken_prompts
+    with Speech() as speech:
+        if spoken:
+            speech.start(prompt)
+        return input().strip()
 
 
 def choose_project_dir(current_dir: Optional[Path] = None) -> Path:
     default_dir = current_dir or (Path.home() / "Audiobook Maker")
+    answer = ask(f"Enter a folder path, or press Enter to use {default_dir}.")
+    return Path(answer).expanduser() if answer else default_dir
 
-    while True:
-        say("")
-        say(f"Current suggested project folder: {default_dir}")
-        answer = ask(
-            "Press Enter to use this folder, type a different folder path, or type r to repeat."
-        )
 
-        if answer.lower() == "r":
-            continue
-        if not answer:
-            return default_dir.expanduser()
+def _choose_setting(key: str, settings: Settings) -> object:
+    current = getattr(settings, key)
+    if key == "project_dir":
+        return choose_project_dir(current)
+    if key == "voice":
+        return choose_installed_voice()
+    if key == "output_format":
+        return choose_output_format()
+    if key == "original_action":
+        return choose_original_action()
+    if key == "rate":
+        while True:
+            answer = ask(
+                f"Enter a speech rate from {MIN_SPEECH_RATE} to {MAX_SPEECH_RATE}, "
+                f"or press Enter to keep {current}. Type b to go back, r to repeat, or q to quit."
+            ).lower()
+            if answer == "b":
+                raise GoBack
+            if answer == "q":
+                raise QuitRequested
+            if answer == "r":
+                continue
+            try:
+                return _valid_rate(answer) if answer else current
+            except ValueError:
+                say("Enter a whole number within the stated range.")
+    if key == "bitrate":
+        choices = [(str(i), f"{rate} kbps", rate) for i, rate in enumerate((128, 192, 256, 320), 1)]
+    elif key == "verbosity":
+        choices = [(str(i), level.title(), level) for i, level in enumerate(VERBOSITY_LEVELS, 1)]
+    else:
+        choices = [("1", "On", True), ("2", "Off", False)]
+    return _choose_numbered_option(
+        SETTING_LABELS[key], choices, "Choose a number or press Enter to keep the current value.",
+        "Choose a number from the list.", default=current, allow_default=True,
+    )
 
-        return Path(answer).expanduser()
+
+def setting_description(key: str, settings: Settings) -> str:
+    value = getattr(settings, key)
+    if key == "output_format":
+        return output_format_description(value)
+    if key == "original_action":
+        return original_action_description(value)
+    if key in FEEDBACK_LABELS:
+        return "On" if value else "Off"
+    return str(value) if value is not None else "Not chosen yet"
+
+
+def reset_settings(settings: Settings, key: str) -> None:
+    defaults = Settings()
+    for name in SETTING_LABELS if key == "all" else (key,):
+        setattr(settings, name, getattr(defaults, name))
+    save_settings(settings)
 
 
 def confirm_settings(settings: Settings) -> Settings:
-
     while True:
-        if settings.project_dir is None:
-            settings.project_dir = choose_project_dir()
-
-            save_settings(settings)
-
-        say(f"Project folder: {settings.project_dir}")
-
-        say(f"Voice: {settings.voice}")
-
-        say(f"Speech rate: {settings.rate} words per minute")
-
-        say(f"Audio: {SAMPLE_RATE / 1000:.1f} kHz, {settings.bitrate} kbps")
-
-        if settings.output_format is None:
-            settings.output_format = choose_output_format()
-
-            save_settings(settings)
-
-        say(f"Output format: {output_format_description(settings.output_format)}")
-
-        if settings.original_action is None:
-            settings.original_action = choose_original_action()
-
-            save_settings(settings)
-
-        say(f"After successful conversion: {original_action_description(settings.original_action)}")
-
-        choice = ask("Press Enter to use these settings, or type change.").lower()
-
-        if choice == "":
-            save_settings(settings)
-
-            return settings
-
-        if choice in {"change", "c"}:
-            settings = change_settings(settings)
-
-            save_settings(settings)
-
-            return settings
-
-        say("Please press Enter or type change.")
+        result = _choose_numbered_option(
+            "Audiobook Maker settings.",
+            [("1", "Start conversion.", "start"), ("2", "Change settings.", "change")],
+            "Press Enter to start conversion.",
+            "Choose 1 or 2.", default="start", allow_default=True, allow_back=False,
+        )
+        if result == "change":
+            change_settings(settings)
+            continue
+        try:
+            for name in ("project_dir", "output_format", "original_action"):
+                if getattr(settings, name) is None:
+                    setattr(settings, name, _choose_setting(name, settings))
+                    save_settings(settings)
+        except GoBack:
+            continue
+        return settings
 
 
 def change_settings(settings: Settings) -> Settings:
-
-    say(f"Project folder is currently {settings.project_dir}.")
-
-    project_choice = ask("Press Enter to keep it, or type change to choose another folder.").lower()
-
-    if project_choice in {"change", "c"}:
-        settings.project_dir = choose_project_dir(settings.project_dir)
-
-    elif project_choice:
-        say("Project folder unchanged. Type change to choose another folder.")
-
-    say(f"Voice is currently {settings.voice}.")
-
-    voice_choice = ask(
-        "Press Enter to keep it, or type change to choose another installed voice."
-    ).lower()
-
-    if voice_choice in {"change", "c"}:
-        settings.voice = choose_installed_voice()
-
-    elif voice_choice:
-        say("Voice unchanged. Type change to choose from the installed voices.")
-
     while True:
-        rate_choice = ask(
-            f"Speech rate is currently {settings.rate}. Press Enter to keep it, or type a new number."
-        )
-
-        if not rate_choice:
-            break
-
+        choices = [
+            (str(i), f"{label}. Current value: {setting_description(key, settings)}.", key)
+            for i, (key, label) in enumerate(SETTING_LABELS.items(), 1)
+        ]
+        choices.append((str(len(choices) + 1), "Reset settings.", "reset"))
         try:
-            settings.rate = _valid_rate(rate_choice)
-
-            break
-
-        except (ValueError, TypeError):
-            say(f"Please type a number from {MIN_SPEECH_RATE} to {MAX_SPEECH_RATE}.")
-
-    while True:
-        say("Bitrate choices: 128 smaller, 192 recommended, 256 higher, 320 maximum.")
-
-        bitrate_choice = ask(
-            f"Bitrate is currently {settings.bitrate}. Press Enter to keep it, or type 128, 192, 256, or 320."
-        )
-
-        if not bitrate_choice:
-            break
-
+            key = _choose_numbered_option(
+                "Change settings.", choices, "Choose a setting.", "Choose a number from the list.",
+            )
+        except GoBack:
+            return settings
         try:
-            bitrate = int(bitrate_choice)
-
-            if bitrate in {128, 192, 256, 320}:
-                settings.bitrate = bitrate
-
-                break
-
-        except ValueError:
-            pass
-
-        say("Please choose 128, 192, 256, or 320.")
-
-    while True:
-        say(f"Output format is currently: {output_format_description(settings.output_format)}.")
-
-        output_choice = ask(
-            "Press Enter to keep it, type change to choose another output format, or type r to repeat."
-        ).lower()
-
-        if output_choice == "":
-            break
-
-        if output_choice in {"change", "c"}:
-            settings.output_format = choose_output_format()
-
-            break
-
-        if output_choice == "r":
+            if key == "reset":
+                reset_options = [(number, SETTING_LABELS[name], name) for number, _, name in choices[:-1]]
+                reset_options.append((choices[-1][0], "All settings.", "all"))
+                selected = _choose_numbered_option(
+                    "Reset settings.", reset_options, "Choose what to reset.",
+                    "Choose a number from the list.",
+                )
+                if confirm("Restore the default settings?", default=False):
+                    reset_settings(settings, selected)
+            else:
+                setattr(settings, key, _choose_setting(key, settings))
+                save_settings(settings)
+        except GoBack:
             continue
 
-        say("Please press Enter, type change, or type r.")
 
-    say(
-        f"Original-file action is currently: "
-        f"{original_action_description(settings.original_action)}."
-    )
-
-    original_choice = ask(
-        "Press Enter to keep it, or type change to choose what happens after successful conversion."
-    ).lower()
-
-    if original_choice in {"change", "c"}:
-        settings.original_action = choose_original_action()
-
-    elif original_choice:
-        say("Original-file action unchanged. Type change to choose another option.")
-
-    return settings
+def confirm(prompt: str, *, default: Optional[bool] = None) -> bool:
+    instruction = "Type y or yes, n or no, b to go back, r to repeat, or q to cancel."
+    if default is not None:
+        instruction += f" Press Enter for {'yes' if default else 'no'}."
+    while True:
+        answer = ask(f"{prompt} {instruction}").lower()
+        if not answer and default is not None:
+            return default
+        if answer in {"y", "yes"}:
+            return True
+        if answer in {"n", "no"}:
+            return False
+        if answer == "b":
+            raise GoBack
+        if answer == "q":
+            raise QuitRequested
+        if answer != "r":
+            say("Enter one of the choices given.")
 
 
 def choose_title(source_path: Path, suggested_title: str) -> str:
-    while True:
-        say(f"Suggested title: {suggested_title}")
-        answer = ask("Press Enter to accept, type r to repeat, or type a different title.")
-        if answer == "":
-            return suggested_title
-        if answer.lower() == "r":
-            continue
-        return answer
+    return ask(f"Enter the title for {source_path.name}, or press Enter for {suggested_title}.") or suggested_title
 
 
-def choose_author(
-    source_path: Path, suggested_author: Optional[str], run_authors: list[str]
-) -> str:
-    while True:
+def choose_author(source_path: Path, suggested_author: Optional[str], run_authors: list[str]) -> str:
+    alternatives = [name for name in run_authors if name != suggested_author]
+    if alternatives:
+        choices = [("1", "Enter a name.", None)]
+        choices.extend((str(i), name, name) for i, name in enumerate(alternatives, 2))
+        try:
+            author = _choose_numbered_option(
+                "Choose an author.", choices,
+                f"Press Enter for {suggested_author}." if suggested_author else "Choose a number.",
+                "Choose a number from the list.", default=suggested_author,
+                allow_default=suggested_author is not None,
+            )
+        except GoBack:
+            author = None
+    else:
+        author = None
+    while not author:
         if suggested_author:
-            say(f"Suggested author: {suggested_author}")
-            answer = ask(
-                "Press Enter to accept, type r to repeat, type list to choose a previous author, or type a different author."
-            )
-            if answer == "":
-                author = suggested_author
-                break
-            if answer.lower() == "r":
-                continue
-            if answer.lower() == "list" and run_authors:
-                suggested_author = None
-                continue
-            if answer.strip():
-                author = answer.strip()
-                break
-
-        elif run_authors:
-            say("Authors used in this run:")
-            for index, author_name in enumerate(run_authors, start=1):
-                say(f"{index}. {author_name}")
-            answer = ask(
-                "Type a number to choose an author, type r to repeat this list, or type a new author."
-            )
-            if answer.lower() == "r":
-                continue
-            if answer.isdigit() and 1 <= int(answer) <= len(run_authors):
-                author = run_authors[int(answer) - 1]
-                break
-            if answer.strip():
-                author = answer.strip()
-                break
-
+            answer = ask(f"Enter the author, or press Enter for {suggested_author}.")
+            author = answer or suggested_author
         else:
-            answer = ask(f"Author for {source_path.name}:")
-            if answer.strip():
-                author = answer.strip()
-                break
-
-        say("Please enter an author, accept the suggestion, or choose one from the list.")
-
+            author = ask(f"Enter the author for {source_path.name}.")
     if author in run_authors:
         run_authors.remove(author)
     run_authors.append(author)

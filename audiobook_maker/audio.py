@@ -1,4 +1,3 @@
-import subprocess
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -12,16 +11,8 @@ except ImportError:
     NSSpeechSynthesizer = NSDate = NSRunLoop = NSURL = None
     autorelease_pool = None
 
-try:
-    from mutagen.id3 import APIC, COMM, ID3, TALB, TCON, TDRC, TIT2, TPE1, TPE2, TRCK
-    from mutagen.mp3 import MP3
-
-except ImportError:
-    APIC = COMM = ID3 = TALB = TCON = TDRC = TIT2 = TPE1 = TPE2 = TRCK = None
-
-    MP3 = None
-
-from .common import SAMPLE_RATE, Settings, run_command
+from .common import SAMPLE_RATE, TRACK_CANCEL, Settings, run_command
+from .id3 import write_tags
 
 
 @lru_cache(maxsize=None)
@@ -87,8 +78,15 @@ def _create_speech_audio(
             raise RuntimeError(f"Speech synthesis could not start for {aiff_file.name}.")
 
         run_loop = NSRunLoop.currentRunLoop()
-        while synthesizer.isSpeaking():
-            run_loop.runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.01))
+        cancelled = TRACK_CANCEL.get()
+        try:
+            while synthesizer.isSpeaking():
+                if cancelled is not None and cancelled.is_set():
+                    raise InterruptedError("Track conversion cancelled.")
+                run_loop.runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.01))
+        except BaseException:
+            synthesizer.stopSpeaking()
+            raise
 
     if not aiff_file.exists() or aiff_file.stat().st_size == 0:
         raise RuntimeError(f"Speech synthesis did not create {aiff_file.name}.")
@@ -116,13 +114,7 @@ def estimate_duration_seconds(words: int, rate: int) -> float:
 
 
 def get_audio_duration(mp3_path: Path) -> float:
-    if MP3 is not None:
-        try:
-            audio = MP3(str(mp3_path))
-            return float(audio.info.length)
-        except Exception:
-            pass
-    result = subprocess.run(
+    result = run_command(
         [
             "ffprobe",
             "-v",
@@ -133,19 +125,15 @@ def get_audio_duration(mp3_path: Path) -> float:
             "default=noprint_wrappers=1:nokey=1",
             str(mp3_path),
         ],
-        text=True,
-        capture_output=True,
+        f"reading audio duration for {mp3_path.name}",
     )
-    if result.returncode != 0:
-        detail = result.stderr.strip() or result.stdout.strip() or "ffprobe returned no details."
-        raise RuntimeError(f"Could not read audio duration for {mp3_path.name}: {detail}")
     try:
         duration = float(result.stdout.strip())
     except ValueError as error:
         raise RuntimeError(
             f"Could not read audio duration for {mp3_path.name}: ffprobe returned an invalid value."
         ) from error
-    if duration <= 0:
+    if not 0 < duration < float("inf"):
         raise RuntimeError(
             f"Could not read audio duration for {mp3_path.name}: duration was not positive."
         )
@@ -180,6 +168,8 @@ def _encode_mp3_with_ffmpeg(
             str(SAMPLE_RATE),
             "-codec:a",
             "libmp3lame",
+            "-id3v2_version",
+            "3",
             "-b:a",
             f"{settings.bitrate}k",
             str(mp3_file),
@@ -198,40 +188,20 @@ def tag_mp3(
     settings: Settings,
     cover_art: Optional[tuple[str, bytes]] = None,
 ) -> None:
-    if ID3 is None:
-        raise RuntimeError(
-            "ID3 tagging needs mutagen. Install it with: python3 -m pip install mutagen"
-        )
-    try:
-        tags = ID3(str(mp3_file))
-    except Exception:
-        tags = ID3()
-    tags.delall("TIT2")
-    tags.delall("TALB")
-    tags.delall("TPE1")
-    tags.delall("TPE2")
-    tags.delall("TRCK")
-    tags.delall("TCON")
-    tags.delall("COMM")
-    tags.delall("TDRC")
-    tags.delall("APIC")
-    tags.add(TIT2(encoding=3, text=track_title))
-    tags.add(TALB(encoding=3, text=book_title))
-    tags.add(TPE1(encoding=3, text=author))
-    tags.add(TPE2(encoding=3, text=author))
-    tags.add(TRCK(encoding=3, text=f"{track_number}/{total_tracks}"))
-    tags.add(TCON(encoding=3, text="Audiobook"))
-    tags.add(COMM(encoding=3, lang="eng", desc="Narrator", text=f"macOS {settings.voice}"))
-    tags.add(
-        COMM(
-            encoding=3,
-            lang="eng",
-            desc="Audio Encoding",
-            text=f"MP3, {SAMPLE_RATE / 1000:.1f} kHz, {settings.bitrate} kbps",
-        )
+    write_tags(
+        mp3_file,
+        {
+            b"TIT2": track_title,
+            b"TALB": book_title,
+            b"TPE1": author,
+            b"TPE2": author,
+            b"TRCK": f"{track_number}/{total_tracks}",
+            b"TCON": "Audiobook",
+            b"TDRC": str(datetime.now().year),
+        },
+        {
+            "Narrator": f"macOS {settings.voice}",
+            "Audio Encoding": f"MP3, {SAMPLE_RATE / 1000:.1f} kHz, {settings.bitrate} kbps",
+        },
+        cover_art,
     )
-    tags.add(TDRC(encoding=3, text=str(datetime.now().year)))
-    if cover_art:
-        mime, data = cover_art
-        tags.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=data))
-    tags.save(str(mp3_file), v2_version=3)

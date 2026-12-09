@@ -1,0 +1,59 @@
+# Command-line guide
+
+Run `audiobook --help` for the complete option list. Run `audiobook --settings`
+to check the saved project folder and defaults. Command-line overrides only
+affect the current invocation.
+
+## Convert without prompts
+
+To convert all supported files in the configured **Books to Convert** folder:
+
+    audiobook --all --non-interactive --original keep
+
+For one book outside that folder, replace the example paths with your own.
+A voice can be selected interactively and saved first. Alternatively, use the
+exact name Apple lists for the voice you want.
+
+    say -v '?'
+
+    audiobook --source "$HOME/Downloads/My Book.epub" \
+      --project-dir "$HOME/Audiobook Maker" --output both --original keep \
+      --front-matter skip --voice "Samantha (English (US))"
+
+An explicit source, batch selection or conversion option such as `--output`
+can select non-interactive mode automatically. Specify a project folder, output
+format and original-file action on the command line if you have yet to save
+them. The installed voice must be valid for this Mac. If you want to supply a
+title and author, use `--title` and `--author`. A title override requires
+`--source`. The app uses **Unknown Author** if it cannot find an author during
+an unattended run.
+
+Use `--original keep` to leave the source in place, `archive` to move it to
+**Converted Originals**, or `trash` to move it to the macOS Bin after a successful
+conversion. Use `keep` to convert a file in place. Choose `--output mp3`, `m4b` or `both`. Use `--force` to
+remake existing MP3 tracks. Use `--jobs 1` to process tracks one at a time.
+The default uses the available CPU cores, up to the number of tracks.
+
+Exit status 0 means success, 1 means an error and 130 means cancellation.
+An invalid command line returns 2. Reports are saved in the project's **Reports**
+folder.
+
+## Feedback and resets
+
+The feedback switches accept `on` or `off`. For example:
+
+    audiobook --all --original keep --verbosity quiet \
+      --spoken-progress off --spoken-completion off --completion-sound on \
+      --notifications off
+
+Use `--spoken-prompts on` for prompts to be spoken while working interactively.
+Use `--debug` to include tool diagnostics when investigating errors. Diagnostic
+output can contain local filenames.
+
+To restore just the verbosity default:
+
+    audiobook --reset-setting verbosity
+
+To restore all saved preferences to their defaults:
+
+    audiobook --reset-setting all

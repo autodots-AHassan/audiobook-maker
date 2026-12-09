@@ -1,7 +1,7 @@
 
 [build-system]
 
-requires = ["setuptools>=69"]
+requires = ["setuptools>=77"]
 
 build-backend = "setuptools.build_meta"
 
@@ -14,8 +14,8 @@ dynamic = ["version"]
 description = "An accessible macOS command-line tool for converting PDF, TXT, DOCX, and EPUB books into MP3 and M4B audiobooks."
 
 readme = "README.md"
-license = "GPL-3.0-or-later"
-license-files = ["LICENSE"]
+license = "MIT"
+license-files = ["LICENSE", "THIRD-PARTY-NOTICES.md"]
 
 requires-python = ">=3.9"
 classifiers = [
@@ -26,10 +26,6 @@ classifiers = [
 dependencies = [
 
     "beautifulsoup4>=4.12",
-
-    "EbookLib>=0.18",
-
-    "mutagen>=1.47",
 
     "pyobjc-framework-Cocoa>=10.3.2; platform_system == 'Darwin'",
 

@@ -1,42 +1,60 @@
 import subprocess
+from contextvars import ContextVar
+from pathlib import Path
 from typing import Optional
 
+from .common import Settings
 
-def send_macos_notification(title: str, message: str, sound_name: str = "Glass") -> None:
-    script = "display notification (item 2 of argv) with title (item 1 of argv) sound name (item 3 of argv)"
-    subprocess.run(
-        [
-            "osascript",
-            "-e",
-            "on run argv",
-            "-e",
-            script,
-            "-e",
-            "end run",
-            title,
-            message,
-            sound_name,
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
+PROMPT_SETTINGS: ContextVar[Optional[Settings]] = ContextVar("prompt_settings", default=None)
+PROMPT_OVERRIDE: ContextVar[Optional[bool]] = ContextVar("prompt_override", default=None)
 
 
-def announce_result(message: str, voice: Optional[str] = None) -> None:
-    command = ["say"]
-    if voice:
-        command.extend(["-v", voice])
-    command.append(message)
-    subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+class Speech:
+    def __init__(self) -> None:
+        self.process: Optional[subprocess.Popen] = None
+
+    def stop(self) -> None:
+        if self.process is not None:
+            if self.process.poll() is None:
+                self.process.terminate()
+            self.process.wait()
+            self.process = None
+
+    def start(self, message: str) -> None:
+        self.stop()
+        try:
+            self.process = subprocess.Popen(
+                ["/usr/bin/say", "--", message],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_error) -> None:
+        self.stop()
 
 
-def notify_run_complete(completed: int, failed: int, voice: Optional[str]) -> None:
-    if failed:
-        spoken = f"Audiobook Maker finished. {completed} books completed and {failed} failed. Please check Terminal."
-        send_macos_notification("Audiobook Maker", spoken, "Basso")
-    else:
-        noun = "book" if completed == 1 else "books"
-        spoken = f"Audiobook conversion complete. {completed} {noun} completed successfully."
-        send_macos_notification("Audiobook Maker", spoken, "Glass")
-    announce_result(spoken, voice)
+def _play(command: list[str]) -> None:
+    try:
+        subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    except OSError:
+        pass
+
+
+def notify_run_complete(completed: int, failed: int, settings: Settings) -> None:
+    message = f"Run complete. Books completed: {completed}. Books failed: {failed}."
+    if settings.notifications:
+        _play([
+            "/usr/bin/osascript", "-e", "on run argv", "-e",
+            'display notification (item 1 of argv) with title "Audiobook Maker"',
+            "-e", "end run", message,
+        ])
+    if settings.completion_sound:
+        sound = Path("/System/Library/Sounds") / ("Basso.aiff" if failed else "Glass.aiff")
+        _play(["/usr/bin/afplay", str(sound)])
+    if settings.spoken_completion:
+        _play(["/usr/bin/say", "--", message])

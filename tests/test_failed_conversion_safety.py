@@ -73,7 +73,6 @@ def test_failed_conversion_does_not_handle_original(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cli, "say", lambda *args: None)
 
-    monkeypatch.setattr(cli, "ID3", object())
 
     result = cli.main()
 
@@ -157,7 +156,6 @@ def test_cancelled_conversion_does_not_handle_original(
 
     monkeypatch.setattr(cli, "say", messages.append)
 
-    monkeypatch.setattr(cli, "ID3", object())
 
     result = cli.main()
 

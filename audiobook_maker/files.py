@@ -3,7 +3,7 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
-from .common import SUPPORTED_EXTENSIONS
+from .common import DEBUG, SUPPORTED_EXTENSIONS
 
 
 def unique_destination(directory: Path, source_name: str) -> Path:
@@ -54,16 +54,13 @@ def handle_successful_original(
         if not source_path.exists():
             return "Original moved to the Bin."
 
-        error_detail = (
-            result.stderr.strip()
-            or result.stdout.strip()
-            or "macOS did not provide an error message."
-        )
-
-        raise RuntimeError(
+        message = (
             "The audiobook was created, but the original is still present "
-            "and could not be moved to the Bin. " + error_detail
+            "and could not be moved to the Bin."
         )
+        if DEBUG.get():
+            message += f"\n{result.stderr.strip() or result.stdout.strip()}"
+        raise RuntimeError(message)
 
     return "Original kept in Books to Convert."
 

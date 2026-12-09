@@ -3,22 +3,25 @@ import re
 import subprocess
 import tempfile
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree as ET
 
 from .common import (
-    ITEM_DOCUMENT,
-    ITEM_IMAGE,
     MAIN_HEADING_PATTERN,
     BeautifulSoup,
     ExtractedSource,
     docx,
-    ebook_epub,
     run_command,
 )
 from .text_utils import clean_text, safe_filename
+
+try:
+    from bs4 import UnicodeDammit
+except ImportError:
+    UnicodeDammit = None
 
 
 def extract_pdf_text(source_path: Path, output_text_path: Path) -> str:
@@ -38,27 +41,13 @@ def extract_txt_text(source_path: Path, output_text_path: Path) -> str:
 def extract_docx_text(source_path: Path, output_text_path: Path) -> str:
     if docx is None:
         raise RuntimeError(
-            "DOCX support needs python-docx. Install it with: python3 -m pip install python-docx"
+            "DOCX support is missing. Reinstall Audiobook Maker with Homebrew."
         )
     document = docx.Document(str(source_path))
     paragraphs = [p.text for p in document.paragraphs if p.text and p.text.strip()]
     text = "\n\n".join(paragraphs)
     output_text_path.write_text(text, encoding="utf-8")
     return text
-
-
-def epub_metadata_value(book: Any, namespace: str, name: str) -> Optional[str]:
-    try:
-        values = book.get_metadata(namespace, name)
-    except Exception:
-        return None
-    if not values:
-        return None
-    value = values[0][0]
-    if value is None:
-        return None
-    value = re.sub(r"\s+", " ", str(value)).strip()
-    return value or None
 
 
 def epub_heading_is_weak(candidate: str) -> bool:
@@ -111,114 +100,9 @@ def choose_best_epub_heading(candidates: list[str]) -> Optional[str]:
     return cleaned[0]
 
 
-def epub_item_text(item: Any) -> tuple[str, Optional[str]]:
-
-    if BeautifulSoup is None:
-        raise RuntimeError(
-            "EPUB support needs beautifulsoup4. "
-            "Install it with: python3 -m pip install beautifulsoup4"
-        )
-
-    soup = BeautifulSoup(item.get_content(), "html.parser")
-
-    for unwanted in soup(["script", "style", "nav"]):
-        unwanted.decompose()
-
-    chapter_label_re = re.compile(
-        r"^(?:chapter|part|book|stave|letter|section)"
-        r"\s+(?:[IVXLCDM]+|\d+|[A-Za-z]+)"
-        r"(?:\b.*)?$",
-        re.I,
-    )
-
-    # Examine the smallest likely structural containers first.
-
-    containers = list(soup.find_all(["ol", "ul", "table", "section", "div"]))
-
-    for container in reversed(containers):
-        if container.parent is None:
-            continue
-
-        links = container.find_all("a", href=True)
-
-        if len(links) < 3:
-            continue
-
-        chapter_like_links = 0
-
-        for link in links:
-            label = re.sub(
-                r"\s+",
-                " ",
-                link.get_text(" ", strip=True),
-            ).strip()
-
-            if chapter_label_re.match(label):
-                chapter_like_links += 1
-
-        if chapter_like_links < 3:
-            continue
-
-        container_text = re.sub(
-            r"\s+",
-            " ",
-            container.get_text(" ", strip=True),
-        ).strip()
-
-        total_words = len(container_text.split())
-
-        # A contents/index block is a compact structure containing several
-
-        # linked chapter/stave labels. Remove that block only.
-
-        if total_words <= 1200:
-            container.decompose()
-
-    heading_candidates = []
-
-    for tag_name in [
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-        "h5",
-        "h6",
-        "title",
-    ]:
-        for tag in soup.find_all(tag_name):
-            candidate = re.sub(
-                r"\s+",
-                " ",
-                tag.get_text(" ", strip=True),
-            ).strip()
-
-            if candidate:
-                heading_candidates.append(candidate)
-
-    heading = choose_best_epub_heading(heading_candidates)
-
-    text = soup.get_text("\n", strip=True)
-
-    lines = [re.sub(r"\s+", " ", line).strip() for line in text.splitlines()]
-
-    text = "\n".join(line for line in lines if line)
-
-    return text, heading
-
-
 def epub_is_nav_or_toc(item: Any, text: str) -> bool:
 
-    name = ""
-
-    try:
-        name = item.get_name().lower()
-
-    except Exception:
-        pass
-
-    id_value = str(getattr(item, "id", "")).lower()
-
-    combined_name = f"{name} {id_value}"
+    combined_name = f"{item.name} {item.id}".lower()
 
     word_total = len(text.split())
 
@@ -236,9 +120,7 @@ def epub_is_nav_or_toc(item: Any, text: str) -> bool:
 
     # Only throw away the whole EPUB document when it is clearly a small,
 
-    # navigation-only document. Mixed documents survive because epub_item_text
-
-    # removes just their TOC block and preserves their front matter.
+    # navigation-only document.
 
     if obvious_toc_name and word_total < 500:
         return True
@@ -328,12 +210,10 @@ def _read_epub_manifest_image(
     if not href:
         return None
 
-    archive_path = posixpath.normpath(
-        posixpath.join(
-            opf_directory,
-            href.split("#", 1)[0],
-        )
-    )
+    try:
+        archive_path = _epub_member(opf_directory, href)
+    except ValueError:
+        return None
     mime = _normalise_epub_image_mime(
         item.get("media-type"),
         archive_path,
@@ -501,14 +381,8 @@ def _find_epub_wrapper_cover_image(
     manifest_items: list[dict[str, str]],
 ) -> Optional[tuple[str, bytes]]:
     for wrapper in _likely_epub_cover_wrappers(manifest_items):
-        wrapper_path = posixpath.normpath(
-            posixpath.join(
-                opf_directory,
-                wrapper.get("href", ""),
-            )
-        )
-
         try:
+            wrapper_path = _epub_member(opf_directory, wrapper["href"])
             wrapper_root = ET.fromstring(archive.read(wrapper_path))
         except Exception:
             continue
@@ -525,12 +399,10 @@ def _find_epub_wrapper_cover_image(
             if not reference:
                 continue
 
-            image_path = posixpath.normpath(
-                posixpath.join(
-                    wrapper_directory,
-                    reference.split("#", 1)[0],
-                )
-            )
+            try:
+                image_path = _epub_member(wrapper_directory, reference)
+            except ValueError:
+                continue
             mime = _normalise_epub_image_mime(None, image_path)
 
             if not mime:
@@ -571,119 +443,143 @@ def _find_named_epub_manifest_cover(
 
 
 def _find_epub_archive_cover(
-    source_path: Path,
+    archive: zipfile.ZipFile,
+    opf_root: ET.Element,
+    directory: str,
+    manifest: dict[str, dict[str, str]],
+    items: list[dict[str, str]],
 ) -> Optional[tuple[str, bytes]]:
+    strategies = [
+        lambda: _find_epub3_cover_image(archive, directory, items),
+        lambda: _find_epub2_cover_image(archive, opf_root, directory, manifest),
+        lambda: _find_epub_guide_cover_image(archive, opf_root, directory, items),
+        lambda: _find_epub_wrapper_cover_image(archive, directory, items),
+        lambda: _find_named_epub_manifest_cover(archive, directory, items),
+    ]
+    for strategy in strategies:
+        result = strategy()
+        if result:
+            return result
+    return None
+
+
+def _epub_member(directory: str, href: str) -> str:
+    parts = urlsplit(href)
+    path = posixpath.normpath(posixpath.join(directory, unquote(parts.path)))
+    if parts.scheme or parts.netloc or path.startswith(("/", "../")) or path in {".", ".."}:
+        raise ValueError("EPUB contains a reference outside its archive.")
+    return path
+
+
+@dataclass
+class EpubDocument:
+    id: str
+    name: str
+    content: bytes
+    is_navigation: bool
+
+
+@dataclass
+class EpubBook:
+    spine: list[EpubDocument]
+    toc: list[tuple[str, str]]
+    title: Optional[str]
+    author: Optional[str]
+    cover: Optional[tuple[str, bytes]]
+
+
+def _read_epub_toc(
+    archive: zipfile.ZipFile, directory: str, item: dict[str, str]
+) -> list[tuple[str, str]]:
     try:
-        with zipfile.ZipFile(source_path, "r") as archive:
+        path = _epub_member(directory, item["href"])
+        data = archive.read(path)
+    except (KeyError, ValueError):
+        return []
+
+    if item.get("media-type") == "application/x-dtbncx+xml":
+        try:
+            root = ET.fromstring(data)
+        except ET.ParseError:
+            return []
+        links = [
             (
-                opf_root,
-                opf_directory,
-                manifest,
-                manifest_items,
-            ) = _read_epub_package(archive)
-
-            strategies = [
-                lambda: _find_epub3_cover_image(
-                    archive,
-                    opf_directory,
-                    manifest_items,
-                ),
-                lambda: _find_epub2_cover_image(
-                    archive,
-                    opf_root,
-                    opf_directory,
-                    manifest,
-                ),
-                lambda: _find_epub_guide_cover_image(
-                    archive,
-                    opf_root,
-                    opf_directory,
-                    manifest_items,
-                ),
-                lambda: _find_epub_wrapper_cover_image(
-                    archive,
-                    opf_directory,
-                    manifest_items,
-                ),
-                lambda: _find_named_epub_manifest_cover(
-                    archive,
-                    opf_directory,
-                    manifest_items,
-                ),
-            ]
-
-            for strategy in strategies:
-                result = strategy()
-
-                if result:
-                    return result
-    except Exception:
-        pass
-
-    return None
-
-
-def _find_ebooklib_cover_image(
-    book: Any,
-) -> Optional[tuple[str, bytes]]:
-    try:
-        items = list(book.get_items())
-    except Exception:
-        items = []
-
-    for item in items:
-        try:
-            if item.get_type() != ITEM_IMAGE:
-                continue
-        except Exception:
-            continue
-
-        try:
-            name = item.get_name().lower()
-        except Exception:
-            name = ""
-
-        try:
-            item_id = str(item.id).lower()
-        except Exception:
-            item_id = ""
-
-        if "cover" not in name and "cover" not in item_id:
-            continue
-
-        try:
-            data = item.get_content()
-        except Exception:
-            continue
-
-        mime = _normalise_epub_image_mime(
-            getattr(item, "media_type", None),
-            name,
+                point.findtext("./{*}navLabel/{*}text", ""),
+                content.get("src", ""),
+            )
+            for point in root.findall(".//{*}navMap//{*}navPoint")
+            for content in point.findall("./{*}content")
+        ]
+    else:
+        soup = BeautifulSoup(data, "html.parser")
+        nav = next(
+            (nav for nav in soup.find_all("nav") if "toc" in nav.get("epub:type", "").split()),
+            None,
         )
+        if nav is None:
+            nav = soup.find("nav", attrs={"role": "doc-toc"})
+        links = [] if nav is None else [
+            (link.get_text(" ", strip=True), link["href"]) for link in nav.find_all("a", href=True)
+        ]
 
-        if mime and _valid_epub_image(mime, data):
-            return mime, data
+    entries = []
+    for title, href in links:
+        if not href:
+            continue
+        resource, separator, fragment = href.partition("#")
+        try:
+            target = _epub_member(posixpath.dirname(path), resource) if resource else path
+        except ValueError:
+            continue
+        entries.append((title, target + separator + fragment))
+    return entries
 
-    return None
 
+def _read_epub(source_path: Path) -> EpubBook:
+    with zipfile.ZipFile(source_path) as archive:
+        opf, directory, manifest, items = _read_epub_package(archive)
+        spine = opf.find("./{*}spine")
+        if spine is None:
+            raise ValueError("EPUB reading order was not found.")
 
-def find_epub_cover_art(
-    source_path: Path,
-    book: Any,
-) -> Optional[tuple[str, bytes]]:
-    """Find EPUB cover art in package metadata, EbookLib items, or a companion image."""
+        documents = []
+        for entry in spine.findall("./{*}itemref"):
+            item_id = entry.get("idref", "")
+            item = manifest.get(item_id)
+            visited = set()
+            while item and item.get("media-type") not in {"application/xhtml+xml", "text/html"}:
+                fallback = item.get("fallback")
+                if fallback in visited:
+                    break
+                visited.add(fallback)
+                item = manifest.get(fallback)
+            if not item or item.get("media-type") not in {"application/xhtml+xml", "text/html"}:
+                continue
+            path = _epub_member(directory, item["href"])
+            try:
+                raw = archive.read(path)
+            except KeyError:
+                continue
+            is_nav = "nav" in item.get("properties", "").split()
+            documents.append(EpubDocument(item["id"], path, raw, is_nav))
 
-    archive_cover = _find_epub_archive_cover(source_path)
+        if not any(not document.is_navigation for document in documents):
+            raise ValueError("EPUB has no readable documents in its reading order.")
 
-    if archive_cover:
-        return archive_cover
+        navigation = next((item for item in items if "nav" in item.get("properties", "").split()), {})
+        toc = _read_epub_toc(archive, directory, navigation)
+        if not toc:
+            ncx = manifest.get(spine.get("toc", "")) or next(
+                (item for item in items if item.get("media-type") == "application/x-dtbncx+xml"), {},
+            )
+            toc = _read_epub_toc(archive, directory, ncx)
 
-    ebooklib_cover = _find_ebooklib_cover_image(book)
-
-    if ebooklib_cover:
-        return ebooklib_cover
-
-    return _companion_cover_art(source_path)
+        metadata = []
+        for name in ("title", "creator"):
+            value = opf.findtext(f"./{{*}}metadata/{{http://purl.org/dc/elements/1.1/}}{name}", "")
+            metadata.append(" ".join(value.split()) or None)
+        cover = _find_epub_archive_cover(archive, opf, directory, manifest, items)
+    return EpubBook(documents, toc, *metadata, cover or _companion_cover_art(source_path))
 
 
 EPUB_STRUCTURED_START = "<<<AUDIOBOOK_STRUCTURED_CHAPTER_START>>>"
@@ -712,32 +608,8 @@ def _is_epub_major_title(title: str) -> bool:
     return bool(EPUB_MAJOR_TITLE_PATTERN.match(_clean_epub_anchor_title(title)))
 
 
-def _flatten_epub_toc(items: Any) -> list[tuple[str, str]]:
-    flattened: list[tuple[str, str]] = []
-
-    for item in items:
-        if isinstance(item, tuple):
-            section, children = item
-            flattened.append(
-                (
-                    _clean_epub_anchor_title(getattr(section, "title", "")),
-                    str(getattr(section, "href", "") or ""),
-                )
-            )
-            flattened.extend(_flatten_epub_toc(children))
-        else:
-            flattened.append(
-                (
-                    _clean_epub_anchor_title(getattr(item, "title", "")),
-                    str(getattr(item, "href", "") or ""),
-                )
-            )
-
-    return flattened
-
-
-def _build_epub_anchor_chapters(book: Any) -> Optional[list[dict[str, Any]]]:
-    toc_entries = _flatten_epub_toc(getattr(book, "toc", []))
+def _build_epub_anchor_chapters(book: EpubBook) -> Optional[list[dict[str, Any]]]:
+    toc_entries = book.toc
 
     if not toc_entries:
         return None
@@ -745,6 +617,7 @@ def _build_epub_anchor_chapters(book: Any) -> Optional[list[dict[str, Any]]]:
     major_entries: list[dict[str, Any]] = []
 
     for index, (title, href) in enumerate(toc_entries):
+        title = _clean_epub_anchor_title(title)
         if not title or not href or not _is_epub_major_title(title):
             continue
 
@@ -757,7 +630,7 @@ def _build_epub_anchor_chapters(book: Any) -> Optional[list[dict[str, Any]]]:
             {
                 "toc_index": index,
                 "label": title,
-                "document": unquote(document_name),
+                "document": document_name,
                 "fragment": unquote(fragment),
             }
         )
@@ -817,53 +690,18 @@ def _build_epub_anchor_chapters(book: Any) -> Optional[list[dict[str, Any]]]:
     return chapters
 
 
-def _read_epub_anchor_spine_documents(book: Any) -> list[dict[str, str]]:
-    documents: list[dict[str, str]] = []
-
-    for spine_entry in getattr(book, "spine", []):
-        item_id = spine_entry[0] if isinstance(spine_entry, (tuple, list)) else spine_entry
-
-        try:
-            item = book.get_item_with_id(item_id)
-        except Exception:
-            item = None
-
-        if item is None:
-            continue
-
-        try:
-            name = item.get_name()
-        except Exception:
-            continue
-
-        identity = f"{getattr(item, 'id', '')} {name}".lower()
-
-        if any(
-            token in identity
-            for token in [
-                "coverpage",
-                "toc.xhtml",
-                "pg-footer",
-                "gutenberg-license",
-            ]
+def _read_epub_anchor_spine_documents(book: EpubBook) -> list[dict[str, str]]:
+    documents = []
+    for item in book.spine:
+        identity = f"{item.id} {item.name}".lower()
+        if item.is_navigation or any(
+            token in identity for token in ("coverpage", "toc.xhtml", "pg-footer", "gutenberg-license")
         ):
             continue
-
-        try:
-            raw = item.get_content().decode("utf-8", errors="replace")
-        except AttributeError:
-            try:
-                raw = str(item.get_content(), "utf-8", errors="replace")
-            except Exception:
-                continue
-
-        documents.append(
-            {
-                "name": posixpath.normpath(str(name)),
-                "raw": raw,
-            }
-        )
-
+        # Beautiful Soup detects XHTML encodings without rewriting the markup or anchor offsets.
+        raw = UnicodeDammit(item.content, is_html=True).unicode_markup
+        if raw:
+            documents.append({"name": item.name, "raw": raw})
     return documents
 
 
@@ -1038,7 +876,7 @@ def _render_epub_anchor_structure(
 
 
 def _extract_epub_multi_anchor_structure(
-    book: Any,
+    book: EpubBook,
 ) -> Optional[tuple[str, list[str]]]:
     """Use reliable TOC anchors as chapter boundaries across EPUB spine documents."""
 
@@ -1073,39 +911,17 @@ def _extract_epub_multi_anchor_structure(
     return text, details
 
 
-def _build_epub_toc_map(book: Any) -> dict[str, list[str]]:
-    """Map each EPUB document name to its cleaned navigation titles."""
-
+def _build_epub_toc_map(book: EpubBook) -> dict[str, list[str]]:
     toc_by_document: dict[str, list[str]] = {}
-
-    def walk_toc(entries: Any) -> None:
-        for entry in entries:
-            if isinstance(entry, (tuple, list)):
-                walk_toc(entry)
-                continue
-
-            href = getattr(entry, "href", None)
-            title = getattr(entry, "title", None)
-
-            if not href or not title:
-                continue
-
-            document = href.split("#", 1)[0]
-            cleaned_title = re.sub(r"\s+", " ", str(title)).strip()
-
-            if cleaned_title:
-                toc_by_document.setdefault(document, []).append(cleaned_title)
-
-    try:
-        walk_toc(book.toc)
-    except Exception:
-        pass
-
+    for title, href in book.toc:
+        cleaned_title = _clean_epub_anchor_title(title)
+        if cleaned_title and href:
+            toc_by_document.setdefault(href.split("#", 1)[0], []).append(cleaned_title)
     return toc_by_document
 
 
 def _read_epub_spine_documents(
-    book: Any,
+    book: EpubBook,
     toc_by_document: dict[str, list[str]],
 ) -> tuple[list[dict[str, Any]], int]:
     """Extract readable XHTML spine documents and classify obvious non-chapters."""
@@ -1113,30 +929,15 @@ def _read_epub_spine_documents(
     documents: list[dict[str, Any]] = []
     nav_items_skipped = 0
 
-    for spine_entry in getattr(book, "spine", []):
-        idref = spine_entry[0] if isinstance(spine_entry, (tuple, list)) else spine_entry
-        item = book.get_item_with_id(idref)
-
-        if item is None:
+    for item in book.spine:
+        if item.is_navigation:
+            nav_items_skipped += 1
             continue
-
-        try:
-            if item.get_type() != ITEM_DOCUMENT:
-                continue
-        except Exception:
-            continue
-
-        soup = BeautifulSoup(item.get_content(), "html.parser")
-
+        soup = BeautifulSoup(item.content, "html.parser")
         for unwanted in soup(["script", "style", "nav"]):
             unwanted.decompose()
-
-        try:
-            name = item.get_name()
-        except Exception:
-            name = ""
-
-        item_id = str(getattr(item, "id", ""))
+        name = item.name
+        item_id = item.id
         raw_text = soup.get_text("\n", strip=True)
         lines = [
             re.sub(r"\s+", " ", line).strip() for line in raw_text.splitlines() if line.strip()
@@ -1282,22 +1083,19 @@ def _render_epub_spine_text(
 
 
 def extract_epub_text(source_path: Path, output_text_path: Path) -> ExtractedSource:
-    if ebook_epub is None:
-        raise RuntimeError(
-            "EPUB support needs ebooklib. "
-            "Install it with: python3 -m pip install ebooklib beautifulsoup4"
-        )
-
     if BeautifulSoup is None:
         raise RuntimeError(
             "EPUB support needs beautifulsoup4. "
-            "Install it with: python3 -m pip install ebooklib beautifulsoup4"
+            "Reinstall Audiobook Maker with Homebrew."
         )
 
-    book = ebook_epub.read_epub(str(source_path))
-    metadata_title = epub_metadata_value(book, "DC", "title")
-    metadata_author = epub_metadata_value(book, "DC", "creator")
-    cover_art = find_epub_cover_art(source_path, book)
+    try:
+        book = _read_epub(source_path)
+    except (KeyError, ET.ParseError, zipfile.BadZipFile) as error:
+        raise ValueError("Could not read the EPUB archive or package document.") from error
+    metadata_title = book.title
+    metadata_author = book.author
+    cover_art = book.cover
 
     details = [
         f"EPUB metadata title found: {'yes' if metadata_title else 'no'}",
@@ -1310,6 +1108,7 @@ def extract_epub_text(source_path: Path, output_text_path: Path) -> ExtractedSou
     if multi_anchor_result:
         structured_text, structural_details = multi_anchor_result
         details.extend(structural_details)
+        output_text_path.write_text(structured_text, encoding="utf-8")
 
         return ExtractedSource(
             structured_text,

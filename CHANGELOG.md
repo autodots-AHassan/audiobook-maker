@@ -4,6 +4,19 @@ All notable changes to Audiobook Maker are documented in this file.
 
 The project uses semantic versioning for public releases.
 
+## [2.0.0] - 2026-12-09
+
+- Install, upgrade and uninstall with Homebrew on Apple Silicon and Intel Macs.
+  Migration from the 1.x installer keeps project files and preferences.
+- Choose Quiet, Standard or Detailed output. Set prompt speech, progress speech,
+  completion speech, sound and macOS notifications independently.
+- Interactive choices save as you make them. Command-line overrides apply to one
+  run. Reset individual preferences or all preferences.
+- Use numbered menus with repeat, back and cancel options. Metadata fields accept
+  literal text, including characters used as menu shortcuts.
+- Read EPUB packages and write MP3 metadata without EbookLib or Mutagen.
+  Audiobook Maker 2.0.0 is available under the MIT licence.
+
 ## [1.1.0] - 2026-07-27
 
 ### Faster track conversion

@@ -1,9 +1,16 @@
 import argparse
+import fcntl
+import sys
+import traceback
+from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
+from time import monotonic
+from typing import Optional
 
-from .audio import ID3
+from .audio import format_duration
 from .common import (
+    DEBUG,
     MAX_SPEECH_RATE,
     MIN_SPEECH_RATE,
     SAMPLE_RATE,
@@ -15,13 +22,18 @@ from .common import (
     Settings,
     check_tool,
     docx,
-    ebook_epub,
     say,
 )
 from .files import find_supported_sources, handle_successful_original
-from .notifications import notify_run_complete
+from .migration import migrate_legacy_installation
+from .notifications import PROMPT_OVERRIDE, PROMPT_SETTINGS, notify_run_complete
 from .pipeline import ConversionOutcome, process_source
 from .settings import (
+    FEEDBACK_LABELS,
+    SETTING_LABELS,
+    VERBOSITY_LEVELS,
+    GoBack,
+    QuitRequested,
     check_voice,
     choose_book_original_action,
     choose_run_original_action,
@@ -29,8 +41,9 @@ from .settings import (
     get_installed_voices,
     load_settings,
     original_action_description,
-    output_format_description,
+    reset_settings,
     save_settings,
+    setting_description,
 )
 
 
@@ -107,18 +120,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--force", action="store_true", help="Remake MP3 files even if they already exist."
     )
-    parser.add_argument("--voice", help="Override the saved macOS voice for this run and save it.")
+    parser.add_argument("--voice", help="Override the saved macOS voice for this run.")
     parser.add_argument(
         "--rate",
         type=speech_rate,
         metavar="WPM",
-        help=f"Override the saved speech rate for this run ({MIN_SPEECH_RATE}-{MAX_SPEECH_RATE} words per minute) and save it.",
+        help=f"Override the saved speech rate for this run ({MIN_SPEECH_RATE}-{MAX_SPEECH_RATE} words per minute).",
     )
     parser.add_argument(
         "--bitrate",
         type=int,
         choices=[128, 192, 256, 320],
-        help="Override the saved MP3 bitrate for this run and save it.",
+        help="Override the saved MP3 bitrate for this run.",
     )
     parser.add_argument(
         "--jobs",
@@ -128,6 +141,24 @@ def parse_args() -> argparse.Namespace:
             "Process up to N tracks concurrently. "
             "Defaults to the number of CPU cores; use 1 for serial processing."
         ),
+    )
+    parser.add_argument(
+        "--verbosity", choices=VERBOSITY_LEVELS, help="Set the amount of conversion progress for this run."
+    )
+    for key, label in FEEDBACK_LABELS.items():
+        parser.add_argument(
+            f"--{key.replace('_', '-')}", choices=("on", "off"),
+            help=f"Turn {label.lower()} on or off for this run.",
+        )
+    parser.add_argument(
+        "--migrate-from-v1", action="store_true",
+        help="Remove the legacy installer’s command link and exit. Run this from the Homebrew installation.",
+    )
+    parser.add_argument("--debug", action="store_true", help="Show raw tool diagnostics on failure.")
+    parser.add_argument(
+        "--reset-setting", metavar="NAME",
+        choices=["all", *(key.replace("_", "-") for key in SETTING_LABELS)],
+        help="Restore the default for a saved setting, or use all to reset every setting, then exit.",
     )
     parser.add_argument(
         "--settings",
@@ -174,35 +205,15 @@ def conversion_options_from_args(args: argparse.Namespace) -> ConversionOptions:
     )
 
 
-def show_settings(settings: Settings, paths: ProjectPaths) -> None:
+def show_settings(settings: Settings, paths: Optional[ProjectPaths]) -> None:
 
     say(f"Audiobook Maker {VERSION}")
 
-    say(f"Voice: {settings.voice}")
-
-    say(f"Speech rate: {settings.rate} words per minute")
-
-    say(f"Audio: {SAMPLE_RATE / 1000:.1f} kHz, {settings.bitrate} kbps")
-
-    say(f"Output format: {output_format_description(settings.output_format)}")
-
-    say(f"After successful conversion: {original_action_description(settings.original_action)}")
-
-    say("Supported formats: PDF, TXT, DOCX, EPUB")
-
-    say(f"Stable version: {VERSION}")
-
-    say(
-        "Output support: MP3, M4B, or both, with embedded chapters, "
-        "metadata, cover art, duration verification, and saved reports."
-    )
-
-    say(
-        "Cover support: EPUB artwork, companion images, PDF first-page "
-        "artwork, and suitable early DOCX images."
-    )
-
-    say(f"Project folder: {paths.project_dir}")
+    for key, label in SETTING_LABELS.items():
+        say(f"{label}: {setting_description(key, settings)}")
+    say(f"Sample rate: {SAMPLE_RATE / 1000:.1f} kHz")
+    if paths is None:
+        return
 
     say(f"Source folder: {paths.source_dir}")
 
@@ -253,6 +264,13 @@ def _apply_cli_settings(
     if project_dir:
         settings.project_dir = project_dir.expanduser()
 
+    verbosity = getattr(args, "verbosity", None)
+    if verbosity:
+        settings.verbosity = verbosity
+    for key in FEEDBACK_LABELS:
+        value = getattr(args, key, None)
+        if value is not None:
+            setattr(settings, key, value == "on")
     return settings
 
 
@@ -311,68 +329,99 @@ def _check_voice_non_interactively(voice: str) -> str:
 
 def main() -> int:
     args = parse_args()
+    debug_token = DEBUG.set(getattr(args, "debug", False))
+    prompt_token = PROMPT_SETTINGS.set(None)
+    prompt_option = getattr(args, "spoken_prompts", None)
+    override_token = PROMPT_OVERRIDE.set(None if prompt_option is None else prompt_option == "on")
+    try:
+        return _run(args)
+    except (QuitRequested, KeyboardInterrupt, EOFError):
+        say("Run cancelled.")
+        return 130
+    except (RuntimeError, OSError) as error:
+        print(f"Error: {error}", file=sys.stderr, flush=True)
+        if DEBUG.get():
+            traceback.print_exc()
+        return 1
+    finally:
+        PROMPT_OVERRIDE.reset(override_token)
+        PROMPT_SETTINGS.reset(prompt_token)
+        DEBUG.reset(debug_token)
+
+
+def _run(args: argparse.Namespace) -> int:
     options = conversion_options_from_args(args)
-
-    say(f"Audiobook Maker {VERSION}")
-    say("==========================")
-
     if args.version:
         say(VERSION)
         return 0
-
     if args.changelog:
         show_changelog()
         return 0
 
-    settings = _apply_cli_settings(load_settings(), args)
+    if getattr(args, "migrate_from_v1", False):
+        migrate_legacy_installation()
+        return 0
 
+    saved = load_settings()
+    reset_key = getattr(args, "reset_setting", None)
+    if reset_key:
+        reset_settings(saved, reset_key.replace("-", "_"))
+        say("Settings reset.")
+        return 0
+
+    if args.settings:
+        settings = _apply_cli_settings(replace(saved), args)
+        paths = ProjectPaths.from_project_dir(settings.project_dir) if settings.project_dir else None
+        show_settings(settings, paths)
+        return 0
+
+    PROMPT_SETTINGS.set(saved)
     if options.non_interactive:
+        settings = _apply_cli_settings(replace(saved), args)
         _validate_non_interactive_settings(settings)
-    elif settings.project_dir is None:
-        settings = confirm_settings(settings)
+        settings.voice = _check_voice_non_interactively(settings.voice)
+        run_original_action = settings.original_action
+    else:
+        say(f"Audiobook Maker {VERSION}")
+        while True:
+            try:
+                saved = confirm_settings(saved)
+                settings = _apply_cli_settings(replace(saved), args)
+                settings.voice = check_voice(settings.voice)
+                if not getattr(args, "voice", None) and saved.voice != settings.voice:
+                    saved.voice = settings.voice
+                    save_settings(saved)
+                run_original_action = choose_run_original_action(settings.original_action or "archive")
+                break
+            except GoBack:
+                continue
 
     if settings.project_dir is None:
         raise RuntimeError("Project folder was not configured.")
-
     paths = ProjectPaths.from_project_dir(settings.project_dir)
-
     for folder in paths.required_directories():
         folder.mkdir(parents=True, exist_ok=True)
-
-    if args.settings:
-        show_settings(settings, paths)
-        return 0
 
     check_tool("say")
     check_tool("ffmpeg")
     check_tool("ffprobe")
 
-    if options.non_interactive:
-        settings.voice = _check_voice_non_interactively(settings.voice)
-    else:
-        settings.voice = check_voice(settings.voice)
+    with (paths.project_dir / ".audiobook-maker.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError("Another conversion is using this project folder.") from error
+        return _convert_sources(args, options, settings, paths, run_original_action)
 
-    save_settings(settings)
 
-    if not options.non_interactive:
-        settings = confirm_settings(settings)
-
-        if settings.project_dir is None:
-            raise RuntimeError("Project folder was not configured.")
-
-        paths = ProjectPaths.from_project_dir(settings.project_dir)
-
-        for folder in paths.required_directories():
-            folder.mkdir(parents=True, exist_ok=True)
-
-    if ID3 is None:
-        raise RuntimeError(
-            "Missing required Python package: mutagen. "
-            "Install it with: python3 -m pip install mutagen"
-        )
-
+def _convert_sources(
+    args: argparse.Namespace,
+    options: ConversionOptions,
+    settings: Settings,
+    paths: ProjectPaths,
+    run_original_action: Optional[str],
+) -> int:
     sources = _resolve_sources(args, paths)
-
     if not sources:
         say(f"No supported files found in: {paths.source_dir}")
         say("Supported files: PDF, TXT, DOCX, EPUB.")
@@ -383,40 +432,27 @@ def main() -> int:
 
     if any(path.suffix.lower() == ".docx" for path in sources) and docx is None:
         raise RuntimeError(
-            "DOCX support needs python-docx. Install it with: python3 -m pip install python-docx"
+            "Missing DOCX support. Reinstall Audiobook Maker with Homebrew."
         )
 
-    if any(path.suffix.lower() == ".epub" for path in sources):
-        if ebook_epub is None or BeautifulSoup is None:
-            raise RuntimeError(
-                "EPUB support needs ebooklib and beautifulsoup4. "
-                "Install them with: python3 -m pip install ebooklib beautifulsoup4"
-            )
+    if any(path.suffix.lower() == ".epub" for path in sources) and BeautifulSoup is None:
+        raise RuntimeError("Missing EPUB support. Reinstall Audiobook Maker with Homebrew.")
 
-    counts = {
-        extension: sum(1 for path in sources if path.suffix.lower() == extension)
-        for extension in SUPPORTED_EXTENSIONS
-    }
-    say(f"Found {len(sources)} source file(s).")
-    say(
-        f"PDF: {counts.get('.pdf', 0)}, "
-        f"TXT: {counts.get('.txt', 0)}, "
-        f"DOCX: {counts.get('.docx', 0)}, "
-        f"EPUB: {counts.get('.epub', 0)}"
-    )
-
-    if options.non_interactive:
-        run_original_action = settings.original_action or "archive"
-    else:
-        run_original_action = choose_run_original_action(settings.original_action or "archive")
+    if settings.verbosity != "quiet":
+        say(f"Found {len(sources)} source file(s).")
+    if settings.verbosity == "detailed":
+        for extension in sorted(SUPPORTED_EXTENSIONS):
+            count = sum(path.suffix.lower() == extension for path in sources)
+            say(f"{extension[1:].upper()}: {count}")
 
     run_authors: list[str] = []
     completed = 0
     failed = 0
 
+    started = monotonic()
     for index, source in enumerate(sources, start=1):
-        say("")
-        say(f"Source {index} of {len(sources)}")
+        if settings.verbosity != "quiet":
+            say(f"Source {index} of {len(sources)}")
 
         try:
             outcome = process_source(
@@ -429,10 +465,13 @@ def main() -> int:
             )
 
             if outcome is ConversionOutcome.COMPLETED:
-                action = run_original_action
+                action = run_original_action or "keep"
 
                 if not options.non_interactive and run_original_action == "ask":
-                    action, apply_to_remaining = choose_book_original_action(source.name)
+                    try:
+                        action, apply_to_remaining = choose_book_original_action(source.name)
+                    except GoBack:
+                        action, apply_to_remaining = "keep", False
 
                     if apply_to_remaining:
                         run_original_action = action
@@ -449,17 +488,23 @@ def main() -> int:
                 )
                 say(original_result)
                 completed += 1
+        except QuitRequested:
+            raise
         except Exception as error:
             failed += 1
             say("")
             say(f"Failed: {source.name}")
             say(str(error))
+            if DEBUG.get():
+                traceback.print_exc()
 
     say("")
     say("Run complete.")
     say(f"Books completed: {completed}")
     say(f"Books failed: {failed}")
+    if settings.verbosity != "quiet":
+        say(f"Elapsed: {format_duration(monotonic() - started)}.")
     say(f"Finished audiobooks are in: {paths.finished_dir}")
-    notify_run_complete(completed, failed, settings.voice)
+    notify_run_complete(completed, failed, settings)
 
     return 1 if failed else 0

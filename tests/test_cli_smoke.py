@@ -4,9 +4,9 @@ from audiobook_maker.cli import main
 from audiobook_maker.common import VERSION
 
 
-def test_version_is_v1():
+def test_version_is_v2():
 
-    assert VERSION == "v1.1.0"
+    assert VERSION == "v2.0.0"
 
 
 def test_version_command(monkeypatch, capsys):
@@ -19,7 +19,7 @@ def test_version_command(monkeypatch, capsys):
 
     assert result == 0
 
-    assert "v1.1.0" in output
+    assert "v2.0.0" in output
 
 
 def test_packaged_changelog_matches_repository_changelog():
