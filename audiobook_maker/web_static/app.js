@@ -22,6 +22,9 @@ let config = null;
 let currentJob = null;
 let pollTimer = 0;
 let lastAnnouncedStatus = "";
+const MAX_LOG_LINES = 2000;
+let logLines = [];
+let logEnd = 0;
 let previewAudio = null;
 
 // ----- small helpers -------------------------------------------------------
@@ -480,10 +483,16 @@ function renderProgress(job) {
     $("progress-text").textContent = stopped ? "Stopped." : "Preparing…";
   }
 
-  const log = $("log");
-  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
-  log.textContent = job.log.join("\n");
-  if (atBottom) log.scrollTop = log.scrollHeight;
+  // The server sends only lines this page has not seen yet.
+  const fresh = job.log.slice(Math.max(0, logEnd - job.log_start));
+  logEnd = Math.max(logEnd, job.log_start + job.log.length);
+  if (fresh.length > 0) {
+    const log = $("log");
+    const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    logLines = logLines.concat(fresh).slice(-MAX_LOG_LINES);
+    log.textContent = logLines.join("\n");
+    if (atBottom) log.scrollTop = log.scrollHeight;
+  }
 
   $("downloads").hidden = job.files.length === 0;
   $("file-list").replaceChildren(
@@ -526,15 +535,22 @@ async function discardBook() {
 
 // ----- polling and routing ------------------------------------------------------
 
+// Catch up as soon as a background tab is shown again.
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && currentJob && ACTIVE.includes(currentJob.status)) poll();
+});
+
 async function poll() {
   window.clearTimeout(pollTimer);
   if (!currentJob) return;
   try {
-    const job = await requestJson(`/api/jobs/${currentJob.id}`);
+    const job = await requestJson(`/api/jobs/${currentJob.id}?log_from=${logEnd}`);
     currentJob = job;
     route(job);
     if (ACTIVE.includes(job.status)) {
-      pollTimer = window.setTimeout(poll, job.status === "analysing" ? 1000 : 1500);
+      // Check less often while the page is in a background tab.
+      const delay = document.hidden ? 10000 : job.status === "analysing" ? 1000 : 1500;
+      pollTimer = window.setTimeout(poll, delay);
     }
   } catch (error) {
     if (/not found|expired/i.test(error.message)) {
@@ -567,6 +583,9 @@ function route(job) {
 function resetToStart() {
   window.clearTimeout(pollTimer);
   currentJob = null;
+  logLines = [];
+  logEnd = 0;
+  $("log").textContent = "";
   lastAnnouncedStatus = "";
   history.replaceState(null, "", location.pathname);
   $("upload-form").reset();

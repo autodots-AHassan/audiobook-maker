@@ -508,3 +508,114 @@ def test_forget_settings_deletes_saved_web_options(tmp_path, monkeypatch):
     assert web.main(["--port", "9100", "--save"]) == 0
     assert settings.forget_settings() == [tmp_path / "app" / "web-settings.json"]
     assert not (tmp_path / "app").exists()
+
+
+def restart(manager, tmp_path):
+    """A new manager on the same data folder, as after a server restart."""
+    restarted = web.JobManager(tmp_path, VOICES, keep_hours=1)
+    set_say_listener(manager._log)
+    set_progress_listener(manager._progress)
+    return restarted
+
+
+def test_finished_and_ready_books_survive_a_restart(server, tmp_path):
+    base, manager, _calls = server
+    done = upload(base)
+    start(base, done["id"])
+    done = wait_for(base, done["id"], {"done"})
+    ready = upload(base)
+    queued = upload(base)
+    with manager.lock:
+        manager.jobs[queued["id"]].status = "queued"
+    manager._save(manager.jobs[queued["id"]])
+    (tmp_path / ("b" * 32)).mkdir()  # no saved state
+
+    restarted = restart(manager, tmp_path)
+    assert restarted.removed_on_start == 1
+    kept = restarted.get(done["id"])
+    assert kept.status == "done" and [f.name for f in kept.files] == [
+        f["name"] for f in done["files"]
+    ]
+    assert restarted.describe(kept)["log"] == done["log"]
+    assert restarted.get(ready["id"]).status == "ready"
+    assert restarted.get(ready["id"]).analysis["words_total"] == 1200
+    lost = restarted.get(queued["id"])
+    assert lost.status == "failed" and "restarted" in lost.error
+    assert [p.name for p in lost.directory.iterdir()] == ["job.json"]
+
+    # A finished book whose files have gone is reported, not offered.
+    for item in (tmp_path / done["id"] / "downloads").iterdir():
+        item.unlink()
+    assert restart(manager, tmp_path).get(done["id"]).status == "failed"
+
+
+def test_status_sends_only_new_log_lines(server):
+    base, manager, _calls = server
+    job = upload(base)
+    start(base, job["id"])
+    job = wait_for(base, job["id"], {"done"})
+    total = len(job["log"])
+    assert total and job["log_start"] == 0
+    later = json.loads(request(f"{base}/api/jobs/{job['id']}?log_from={total - 1}")[1])
+    assert later["log"] == job["log"][-1:] and later["log_start"] == total - 1
+    assert json.loads(request(f"{base}/api/jobs/{job['id']}?log_from={total}")[1])["log"] == []
+    # Lines dropped from the start of a long log are skipped, not resent.
+    entry = manager.get(job["id"])
+    with manager.lock:
+        entry.log, entry.log_total = ["x", "y"], 10
+    assert manager.describe(entry, 3)["log"] == ["x", "y"]
+    assert manager.describe(entry, 9)["log"] == ["y"]
+
+
+def test_previews_stay_out_of_conversion_logs(server, monkeypatch):
+    _base, manager, _calls = server
+
+    def fake_audio(_text, mp3, *_args):
+        say("Preview message")
+        mp3.write_bytes(b"mp3")
+
+    monkeypatch.setattr(web, "create_audio_from_text", fake_audio)
+    job = web.Job("c" * 32, "Book.txt", manager.data_dir, None, None)
+    manager.current = job
+    try:
+        assert manager.preview("en-us", 200) == b"mp3"
+    finally:
+        manager.current = None
+    assert job.log == []
+
+
+def test_bad_requests_get_clear_answers(server, monkeypatch):
+    base, manager, _calls = server
+    assert web.make_handler(manager, 1).timeout == web.REQUEST_TIMEOUT
+    job = upload(base)
+    nested = b"[" * 60000
+    status, body, _ = request(f"{base}/api/jobs/{job['id']}/start", data=nested)
+    assert status == 400 and b"not valid JSON" in body
+    for settings in ({"workers": True}, {"front_matter": [True]}):
+        assert request(f"{base}/api/jobs/{job['id']}/start", json_body=settings)[0] == 400
+
+    start(base, job["id"])
+    job = wait_for(base, job["id"], {"done"})
+    for item in (manager.data_dir / job["id"] / "downloads").iterdir():
+        item.unlink()
+    assert request(base + job["files"][0]["url"])[0] == 404
+
+
+def test_unknown_guide_pages_are_not_cached():
+    from audiobook_maker import guide
+
+    guide._render.cache_clear()
+    for number in range(50):
+        assert guide.render_page(f"missing-{number}", "1") is None
+    assert guide.render_page("", "1") is not None
+    assert guide._render.cache_info().currsize == 1
+
+
+def test_saved_data_folder_is_a_full_path(tmp_path, monkeypatch):
+    from audiobook_maker import settings
+
+    monkeypatch.setattr(settings, "SETTINGS_PATH", tmp_path / "settings.json")
+    monkeypatch.chdir(tmp_path)
+    assert web.main(["--data-dir", "books", "--save"]) == 0
+    saved = json.loads((tmp_path / "web-settings.json").read_text(encoding="utf-8"))
+    assert saved["data_dir"] == str(tmp_path.resolve() / "books")

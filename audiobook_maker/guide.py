@@ -122,12 +122,15 @@ def _navigation(current: GuidePage) -> str:
     return "\n        ".join(items)
 
 
-@lru_cache(maxsize=None)
 def render_page(slug: str, version: str) -> Optional[bytes]:
     """The complete HTML page for a guide, or None when there is no such page."""
+    # Only real pages reach the cache, so unknown addresses cannot fill it.
     page = _BY_SLUG.get(slug)
-    if page is None:
-        return None
+    return None if page is None else _render(page, version)
+
+
+@lru_cache(maxsize=None)
+def _render(page: "GuidePage", version: str) -> bytes:
     rendered = render_markdown(_read_source(page.source), page.source)
     title = rendered.title or page.label
     if title != "Audiobook Maker":

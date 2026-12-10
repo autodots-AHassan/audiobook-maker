@@ -29,6 +29,7 @@ import time
 import uuid
 import zipfile
 from collections import OrderedDict
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -77,6 +78,13 @@ UNSTARTED_SECONDS = 3600
 DISK_RESERVE_BYTES = 512 * 1024 * 1024
 UPLOAD_CHUNK = 1024 * 1024
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+# Seconds a visitor may stay silent before the connection is closed.
+REQUEST_TIMEOUT = 60
+STATE_FILE = "job.json"
+SAVED_STATES = {"ready", "queued", "done", "failed"}
+INTERRUPTED = "The server restarted before this book finished. Upload it again."
+# Set while a voice preview runs, so its messages stay out of conversion logs.
+QUIET = ContextVar("audiobook_web_quiet", default=False)
 
 
 def host_name(header: str) -> str:
@@ -147,6 +155,7 @@ class Job:
     settings: Optional[Settings] = None
     options: Optional[ConversionOptions] = None
     log: list[str] = field(default_factory=list)
+    log_total: int = 0
     files: list[DownloadFile] = field(default_factory=list)
     progress_done: int = 0
     progress_total: int = 0
@@ -201,8 +210,10 @@ def _text_field(payload: dict, key: str) -> Optional[str]:
 
 def _int_field(payload: dict, key: str, default: Optional[int]) -> Optional[int]:
     value = payload.get(key, default)
-    if value in (None, ""):
+    if value is None or value == "":
         return default
+    if isinstance(value, bool):
+        raise RequestError(f"{key.capitalize()} must be a whole number.")
     try:
         return int(value)
     except (TypeError, ValueError) as error:
@@ -228,10 +239,11 @@ class JobManager:
         self.max_queue = max(1, max_queue)
         # Space promised to uploads and conversions that have not written it yet.
         self.reserved = 0
-        self.removed_on_start = self._remove_orphans()
-        self.jobs: dict[str, Job] = {}
-        self.pending: "queue.Queue[str]" = queue.Queue()
         self.lock = threading.Lock()
+        self.jobs: dict[str, Job] = {}
+        self.removed_on_start = 0
+        self._restore()
+        self.pending: "queue.Queue[str]" = queue.Queue()
         self.current: Optional[Job] = None
         self.analysis_slots = threading.BoundedSemaphore(2)
         self.preview_slots = threading.BoundedSemaphore(2)
@@ -246,14 +258,16 @@ class JobManager:
     def _log(self, message: str) -> None:
         # Analysis runs beside conversions; its messages are summarised in
         # the analysis result instead of the conversion log.
-        if threading.current_thread().name.startswith(ANALYSIS_THREAD_PREFIX):
+        if QUIET.get() or threading.current_thread().name.startswith(ANALYSIS_THREAD_PREFIX):
             return
         with self.lock:
             job = self.current
             if job is None:
                 print(message, flush=True)
                 return
-            job.log.extend(message.splitlines() or [""])
+            lines = message.splitlines() or [""]
+            job.log.extend(lines)
+            job.log_total += len(lines)
             if len(job.log) > MAX_LOG_LINES:
                 del job.log[: len(job.log) - MAX_LOG_LINES]
             job.updated = time.time()
@@ -266,14 +280,81 @@ class JobManager:
 
     # ----- step 1: upload and analyse -----------------------------------
 
-    def _remove_orphans(self) -> int:
-        """Delete job folders left by an earlier run; their jobs no longer exist."""
-        removed = 0
+    def _save(self, job: Job) -> None:
+        """Keep a book's state in its folder, so it survives a restart."""
+        with self.lock:
+            if job.status not in SAVED_STATES:
+                return
+            state = {
+                "filename": job.filename,
+                "status": job.status,
+                "error": job.error,
+                "analysis": job.analysis,
+                "files": [asdict(item) for item in job.files],
+                "log": job.log,
+                "log_total": job.log_total,
+                "created": job.created,
+                "updated": job.updated,
+            }
+            text = json.dumps(state, default=str)
+        path = job.directory / STATE_FILE
+        temporary = path.with_name(f".{STATE_FILE}.tmp")
+        try:
+            temporary.write_text(text, encoding="utf-8")
+            os.replace(temporary, path)
+        except OSError:
+            pass  # cancelled and removed meanwhile, or the disk is full
+
+    def _restore(self) -> None:
+        """Bring back books saved by an earlier run, and delete what cannot be used."""
         for folder in self.data_dir.iterdir():
-            if folder.is_dir() and not folder.is_symlink() and JOB_ID_PATTERN.match(folder.name):
+            if not (
+                folder.is_dir() and not folder.is_symlink() and JOB_ID_PATTERN.match(folder.name)
+            ):
+                continue
+            job = self._load(folder)
+            if job is None:
                 shutil.rmtree(folder, ignore_errors=True)
-                removed += 1
-        return removed
+                self.removed_on_start += 1
+            else:
+                self.jobs[job.id] = job
+
+    def _load(self, folder: Path) -> Optional[Job]:
+        try:
+            state = json.loads((folder / STATE_FILE).read_text(encoding="utf-8"))
+            name, status = state["filename"], state["status"]
+            files = [DownloadFile(**item) for item in state["files"]]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        if status not in SAVED_STATES or Path(str(name)).name != name:
+            return None
+        paths = ProjectPaths.from_project_dir(folder / "project")
+        job = Job(folder.name, name, folder, paths, paths.source_dir / name)
+        job.error, job.analysis = state.get("error"), state.get("analysis")
+        job.log = [str(line) for line in state.get("log") or []][-MAX_LOG_LINES:]
+        job.log_total = int(state.get("log_total") or len(job.log))
+        job.created = float(state.get("created") or time.time())
+        job.updated = float(state.get("updated") or time.time())
+        downloads = folder / "downloads"
+        if status == "done" and all((downloads / item.name).is_file() for item in files):
+            job.status, job.files = "done", files
+        elif status == "ready" and job.source.is_file() and job.analysis is not None:
+            job.status = "ready"
+        elif status == "failed" and job.analysis is None:
+            job.status = "failed"  # the book could not be read; nothing else to keep
+        else:
+            # Stopped part way, or its files are gone: keep only the message.
+            for item in folder.iterdir():
+                if item.name != STATE_FILE:
+                    if item.is_dir() and not item.is_symlink():
+                        shutil.rmtree(item, ignore_errors=True)
+                    else:
+                        item.unlink(missing_ok=True)
+            job.status, job.files = "failed", []
+            job.error = state.get("error") if status == "failed" else INTERRUPTED
+            job.analysis = None
+            self._save(job)
+        return job
 
     def _used_bytes(self) -> int:
         # Walk the folder before taking the lock so status polling never waits on it.
@@ -375,6 +456,8 @@ class JobManager:
             job.updated = time.time()
         if cancelled:
             shutil.rmtree(job.directory, ignore_errors=True)
+        else:
+            self._save(job)
 
     # ----- step 2: start conversion -------------------------------------
 
@@ -408,7 +491,7 @@ class JobManager:
         used = self._used_bytes()
         keep = payload.get("front_matter", [])
         if not isinstance(keep, list) or not all(
-            isinstance(index, int) and 0 <= index < front_count for index in keep
+            type(index) is int and 0 <= index < front_count for index in keep
         ):
             raise RequestError("Front matter choices do not match this book.")
 
@@ -450,6 +533,7 @@ class JobManager:
             job.settings, job.options = settings, options
             job.reserved = needed
             job.status, job.updated = "queued", time.time()
+        self._save(job)
         self.pending.put(job.id)
 
     def cancel(self, job: Job) -> None:
@@ -503,6 +587,8 @@ class JobManager:
             self._release(released)
             if status == "cancelled":
                 shutil.rmtree(job.directory, ignore_errors=True)
+            else:
+                self._save(job)
 
     def _run(self, job: Job) -> None:
         paths = job.paths
@@ -559,6 +645,18 @@ class JobManager:
                 self.preview_cache.move_to_end(key)
                 return self.preview_cache[key]
 
+        quiet = QUIET.set(True)
+        try:
+            audio = self._make_preview(voice, rate)
+        finally:
+            QUIET.reset(quiet)
+        with self.lock:
+            self.preview_cache[key] = audio
+            while len(self.preview_cache) > 64:
+                self.preview_cache.popitem(last=False)
+        return audio
+
+    def _make_preview(self, voice: str, rate: int) -> bytes:
         with self.preview_slots, tempfile.TemporaryDirectory(prefix="audiobook_preview_") as temp:
             temp_dir = Path(temp)
             text_file = temp_dir / "preview.txt"
@@ -566,13 +664,7 @@ class JobManager:
             mp3_file = temp_dir / "preview.mp3"
             settings = Settings(voice=voice, rate=rate, bitrate=128)
             create_audio_from_text(text_file, mp3_file, temp_dir, settings, PREVIEW_TEXT)
-            audio = mp3_file.read_bytes()
-
-        with self.lock:
-            self.preview_cache[key] = audio
-            while len(self.preview_cache) > 64:
-                self.preview_cache.popitem(last=False)
-        return audio
+            return mp3_file.read_bytes()
 
     # ----- housekeeping and views ---------------------------------------
 
@@ -601,8 +693,10 @@ class JobManager:
         with self.lock:
             return self.jobs.get(job_id)
 
-    def describe(self, job: Job) -> dict:
+    def describe(self, job: Job, log_from: int = 0) -> dict:
+        """The book's state, with the log lines numbered ``log_from`` and later."""
         with self.lock:
+            log_start = max(log_from, job.log_total - len(job.log))
             ahead = 0
             if job.status == "queued":
                 ahead = sum(
@@ -620,7 +714,10 @@ class JobManager:
                 "queue_position": ahead,
                 "can_cancel": job.status in {"analysing", "ready", "queued", "running"},
                 "progress": {"done": job.progress_done, "total": job.progress_total},
-                "log": list(job.log),
+                "log": job.log[len(job.log) - (job.log_total - log_start):]
+                if log_start < job.log_total
+                else [],
+                "log_start": log_start,
                 "files": [
                     {
                         "name": item.name,
@@ -655,6 +752,8 @@ def make_handler(
     class Handler(BaseHTTPRequestHandler):
         server_version = f"AudiobookMaker/{VERSION}"
         protocol_version = "HTTP/1.1"
+        # Close connections from visitors who stop sending, so they cannot hold threads.
+        timeout = REQUEST_TIMEOUT
 
         def log_message(self, format: str, *args) -> None:  # noqa: A002
             path = getattr(self, "path", "")
@@ -792,7 +891,12 @@ def make_handler(
                 if job is None:
                     return
                 if len(parts) == 3:
-                    self._json(HTTPStatus.OK, manager.describe(job))
+                    params = parse_qs(url.query)
+                    try:
+                        log_from = max(0, int(params.get("log_from", ["0"])[-1]))
+                    except ValueError:
+                        log_from = 0
+                    self._json(HTTPStatus.OK, manager.describe(job, log_from))
                     return
                 if len(parts) == 5 and parts[3] == "files":
                     self._download(job, unquote(parts[4]))
@@ -806,21 +910,26 @@ def make_handler(
                 self._error(HTTPStatus.NOT_FOUND, "File not found.")
                 return
             file_path = job.directory / "downloads" / name
+            try:
+                handle = file_path.open("rb")
+                size = os.fstat(handle.fileno()).st_size
+            except OSError:
+                self._error(HTTPStatus.NOT_FOUND, "This book was not found or has expired.")
+                return
             content_type = {
                 ".m4b": "audio/mp4",
                 ".zip": "application/zip",
                 ".txt": "text/plain; charset=utf-8",
             }.get(file_path.suffix.lower(), "application/octet-stream")
-            self._headers(
-                HTTPStatus.OK,
-                content_type,
-                file_path.stat().st_size,
-                {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"},
-            )
-            if self.command == "HEAD":
-                return
-            with file_path.open("rb") as handle:
-                shutil.copyfileobj(handle, self.wfile, 1024 * 1024)
+            with handle:
+                self._headers(
+                    HTTPStatus.OK,
+                    content_type,
+                    size,
+                    {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"},
+                )
+                if self.command != "HEAD":
+                    shutil.copyfileobj(handle, self.wfile, 1024 * 1024)
 
         def do_POST(self) -> None:
             if not self._request_allowed():
@@ -872,10 +981,12 @@ def make_handler(
                 if job is None:
                     return
                 try:
-                    manager.start(job, json.loads(body or b"{}"))
-                except json.JSONDecodeError:
+                    payload = json.loads(body or b"{}")
+                except (ValueError, RecursionError):
                     self._error(HTTPStatus.BAD_REQUEST, "The settings were not valid JSON.")
                     return
+                try:
+                    manager.start(job, payload)
                 except RequestError as error:
                     self._error(error.status, str(error))
                     return
@@ -1006,8 +1117,9 @@ def resolve_options(args: argparse.Namespace, saved: dict) -> dict:
 
 
 def save_options(args: argparse.Namespace, saved: dict) -> Path:
+    # A service starts in another folder, so save the data folder as a full path.
     updates = {
-        name: str(value) if isinstance(value, Path) else value
+        name: str(value.expanduser().resolve()) if isinstance(value, Path) else value
         for name in OPTIONS
         if (value := getattr(args, name)) is not None
     }
@@ -1087,6 +1199,9 @@ def main(argv=None) -> int:
     voice_count = f"{len(voices)} {'voice' if len(voices) == 1 else 'voices'}"
     print(f"Speech engine: {speech_engine_name()} ({voice_count})", flush=True)
     print(f"Data folder: {data_dir}", flush=True)
+    if manager.jobs:
+        count = len(manager.jobs)
+        print(f"Kept {count} {'book' if count == 1 else 'books'} from an earlier run.", flush=True)
     if manager.removed_on_start:
         count = manager.removed_on_start
         books = "book" if count == 1 else "books"

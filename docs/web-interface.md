@@ -88,14 +88,22 @@ On Linux, copy `deploy/audiobook-web.service` into
 
     systemctl --user enable --now audiobook-web
 
+It stops when you log out. To keep it running, run this command once.
+
+    loginctl enable-linger
+
+Books are kept when the web interface restarts. A book that was converting
+when it stopped has to be uploaded again.
+
 The web interface refuses requests from other websites. It also refuses
 addresses other than this computer while it listens only here.
 
 To share it with other people, put it behind [Caddy] for a password and HTTPS.
 Use `deploy/Caddyfile`, or `deploy/compose.yaml` to run both with Docker. If
-Caddy runs on another computer, tell the web interface its address.
+Caddy runs on another computer, let the web interface listen on the network
+and set `AUDIOBOOK_UPSTREAM` to its address.
 
-    audiobook-web --host 0.0.0.0 --allowed-host books.example.com --save
+    audiobook-web --host 0.0.0.0 --save
 
 See the [installation guide] for Linux voices and the terminal app.
 

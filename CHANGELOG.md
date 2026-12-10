@@ -18,6 +18,7 @@ The project uses semantic versioning for public releases.
 - Keep the web interface running with `brew services start audiobook-maker`,
   or the systemd unit in `deploy`. Save its port and data folder with
   `audiobook-web --save`.
+- Keep finished books when the web interface restarts.
 - List installed voices with `audiobook --voices`. Delete saved settings with
   `audiobook --forget-settings`.
 - Finish M4B audiobooks when the project folder is on another drive.
