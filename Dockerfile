@@ -7,7 +7,7 @@
 # For a password and HTTPS, use deploy/compose.yaml, which puts Caddy in front.
 # PIPER_VOICES lists the Piper voices to build in; leave it empty for eSpeak NG only.
 
-FROM python:3.13-slim
+FROM python:3.14-slim
 
 ARG PIPER_VOICES="en_US-lessac-medium"
 ENV AUDIOBOOK_MAKER_PIPER_VOICES=/opt/piper-voices

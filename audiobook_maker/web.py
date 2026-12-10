@@ -12,7 +12,7 @@ interactive command-line app:
 
 Conversions run one at a time in a queue. Each job has its own private
 project folder and an unguessable id, and is deleted after ``--keep-hours``.
-For a password, HTTPS or a public address, run it behind Caddy; see ``deploy/``.
+For a password, HTTPS or a public address, run it behind Caddy (deploy/Caddyfile).
 """
 
 import argparse
@@ -918,7 +918,8 @@ def main(argv=None) -> int:
     server.daemon_threads = True
     shown_host = "localhost" if args.host in ("127.0.0.1", "0.0.0.0", "") else args.host
     print(f"Audiobook Maker {VERSION} web server", flush=True)
-    print(f"Speech engine: {speech_engine_name()} ({len(voices)} voices)", flush=True)
+    voice_count = f"{len(voices)} {'voice' if len(voices) == 1 else 'voices'}"
+    print(f"Speech engine: {speech_engine_name()} ({voice_count})", flush=True)
     print(f"Data folder: {data_dir}", flush=True)
     if manager.removed_on_start:
         count = manager.removed_on_start
@@ -927,7 +928,7 @@ def main(argv=None) -> int:
     if args.host not in LOOPBACK_HOSTS:
         print(
             "Anyone who can reach this address can use the server. For a password "
-            "and HTTPS, run it behind Caddy as described in deploy/README.md.",
+            "and HTTPS, run it behind Caddy; see Share the web interface in the README.",
             flush=True,
         )
     try:

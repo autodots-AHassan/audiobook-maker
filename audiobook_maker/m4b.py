@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -74,6 +75,28 @@ def _run(
         )
 
     return result
+
+
+def _move_into_place(staged: Path, destination: Path) -> None:
+    """Move a finished file into place, even from another drive.
+
+    The temporary folder can be on a different filesystem from the project
+    folder, such as an external drive or a Docker volume, where a rename
+    fails. Then copy beside the destination first, so the final name only
+    ever holds a complete file.
+    """
+    try:
+        os.replace(staged, destination)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        partial = destination.with_name(f".{destination.name}.partial")
+        try:
+            shutil.copyfile(staged, partial)
+            os.replace(partial, destination)
+        finally:
+            partial.unlink(missing_ok=True)
+        staged.unlink(missing_ok=True)
 
 
 def _probe_json(path: Path) -> dict:
@@ -550,7 +573,7 @@ def create_m4b(
             expected_title=title,
         )
 
-        os.replace(staged_output, output_path)
+        _move_into_place(staged_output, output_path)
 
     return M4BResult(
         output_path=output_path,

@@ -69,3 +69,27 @@ def test_create_m4b_with_chapters_and_metadata(tmp_path):
     assert result.metadata.get("artist") == "Audiobook Maker Tests"
 
     assert result.has_cover_art is False
+
+
+def test_finished_m4b_moves_across_drives(tmp_path, monkeypatch):
+    import errno
+
+    from audiobook_maker import m4b
+
+    staged = tmp_path / "temp" / "Book.m4b"
+    staged.parent.mkdir()
+    staged.write_bytes(b"complete audiobook")
+    destination = tmp_path / "project" / "Book.m4b"
+    destination.parent.mkdir()
+    real_replace = m4b.os.replace
+
+    def replace(source, target):
+        if Path(source).parent != Path(target).parent:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        real_replace(source, target)
+
+    monkeypatch.setattr(m4b.os, "replace", replace)
+    m4b._move_into_place(staged, destination)
+    assert destination.read_bytes() == b"complete audiobook"
+    assert not staged.exists()
+    assert sorted(p.name for p in destination.parent.iterdir()) == ["Book.m4b"]
