@@ -4,6 +4,18 @@ All notable changes to Audiobook Maker are documented in this file.
 
 The project uses semantic versioning for public releases.
 
+## [Unreleased]
+
+- Run on Linux with eSpeak NG voices. The speech engine, settings folder,
+  notifications, completion sound and Bin are detected when the app starts.
+  Install on Linux with pipx. Set `AUDIOBOOK_MAKER_SPEECH_ENGINE` to choose an
+  engine yourself.
+- Convert books in a web browser with `audiobook-web`, including the opening
+  section review, voice preview and every conversion setting.
+- List installed voices with `audiobook --voices`.
+- Delete saved settings with `audiobook --forget-settings`. Uninstalling keeps
+  settings unless you run this first.
+
 ## [2.0.1] - 2026-12-09
 
 - Move through menus with the arrow keys, select with Return and go back with

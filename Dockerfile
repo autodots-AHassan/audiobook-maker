@@ -11,7 +11,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY pyproject.toml README.md LICENSE MANIFEST.in ./
+COPY pyproject.toml README.md LICENSE THIRD-PARTY-NOTICES.md MANIFEST.in CHANGELOG.md ./
 COPY audiobook_maker ./audiobook_maker
 RUN pip install --no-cache-dir .
 

@@ -1,8 +1,9 @@
-"""Operating-system integration: data folders, speech voices, Trash, and notifications.
+"""Operating-system integration: data folders, voices, speech, Trash, sounds, notifications.
 
-Audiobook Maker runs on macOS (macOS voices through ``say``) and on Linux
-(eSpeak NG voices through ``espeak-ng``). Everything that differs between the
-two lives here so the rest of the package stays platform neutral.
+Audiobook Maker runs on macOS, with macOS voices through the native speech
+API or ``say``, and on Linux, with eSpeak NG voices through ``espeak-ng``.
+Everything that differs between the two lives here, so the rest of the
+package stays platform neutral. This module imports nothing from the package.
 """
 
 import os
@@ -22,6 +23,8 @@ ESPEAK_DEFAULT_VOICE = "en-us"
 MACOS_DEFAULT_RATE = 325
 ESPEAK_DEFAULT_RATE = 200
 
+FREEDESKTOP_SOUNDS = Path("/usr/share/sounds/freedesktop/stereo")
+
 
 def application_data_dir() -> Path:
     """Folder for settings: Application Support on macOS, XDG config on Linux."""
@@ -32,13 +35,14 @@ def application_data_dir() -> Path:
     return base / "audiobook-maker"
 
 
-# ----- speech ---------------------------------------------------------------
+# ----- speech engine --------------------------------------------------------
 
 
 def speech_engine() -> str:
-    """Return "macos" when the say command exists, otherwise "espeak" when espeak-ng does.
+    """Return "macos" or "espeak".
 
-    Set AUDIOBOOK_MAKER_SPEECH_ENGINE to "macos" or "espeak" to choose explicitly.
+    macOS is used when the ``say`` command exists; otherwise eSpeak NG when
+    ``espeak-ng`` exists. Set AUDIOBOOK_MAKER_SPEECH_ENGINE to choose explicitly.
     """
     chosen = os.environ.get("AUDIOBOOK_MAKER_SPEECH_ENGINE", "").strip().lower()
     if chosen in {"macos", "espeak"}:
@@ -67,20 +71,21 @@ def narrator_label(voice: str) -> str:
 def check_speech_engine() -> None:
     if speech_engine() == "espeak":
         if shutil.which("espeak-ng") is None:
-            raise RuntimeError(f"Missing required tool: espeak-ng. {install_hint('espeak-ng')}")
+            raise RuntimeError(
+                f"The eSpeak NG voice engine is missing. {install_hint('espeak-ng')}"
+            )
         return
     if shutil.which("say") is None:
-        raise RuntimeError(
-            "No speech engine was found. On macOS the built-in 'say' command is used; "
-            f"on Linux install eSpeak NG. {install_hint('espeak-ng')}"
-        )
+        if IS_MACOS:
+            raise RuntimeError("The macOS speech service is unavailable. Try restarting your Mac.")
+        raise RuntimeError(f"No voice engine was found. {install_hint('espeak-ng')}")
 
 
 def get_espeak_voices() -> list[tuple[str, str]]:
     """Return (identifier, display name) pairs for the installed espeak-ng voices."""
     result = subprocess.run(["espeak-ng", "--voices"], text=True, capture_output=True)
     if result.returncode != 0:
-        raise RuntimeError("Could not list the eSpeak NG voices installed on this computer.")
+        raise RuntimeError("Could not list the eSpeak NG voices on this computer.")
 
     voices: list[tuple[str, str]] = []
     seen: set[str] = set()
@@ -138,16 +143,11 @@ def list_voices() -> list[tuple[str, str]]:
     return voices
 
 
-def speak(message: str, voice: Optional[str] = None) -> None:
-    """Speak a short message aloud, ignoring failures."""
+def speak_command(message: str, voice: Optional[str] = None) -> list[str]:
+    """Command that speaks a short message aloud with the system voice engine."""
     if speech_engine() == "espeak":
-        command = ["espeak-ng"] + (["-v", voice] if voice else []) + [message]
-    else:
-        command = ["say"] + (["-v", voice] if voice else []) + [message]
-    try:
-        subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-    except OSError:
-        pass
+        return ["espeak-ng", *(["-v", voice] if voice else []), "--", message]
+    return ["/usr/bin/say", *(["-v", voice] if voice else []), "--", message]
 
 
 # ----- system tools ---------------------------------------------------------
@@ -169,25 +169,16 @@ _LINUX_MANAGERS = (
 
 
 def install_hint(tool_name: str) -> str:
+    """One sentence telling the user how to install a missing tool."""
     if IS_MACOS:
-        macos = {
-            "ffmpeg": "brew install ffmpeg",
-            "ffprobe": "brew install ffmpeg",
-            "pdftotext": "brew install poppler",
-            "pdftoppm": "brew install poppler",
-            "espeak-ng": "brew install espeak-ng",
-        }
-        if tool_name == "say":
-            return "The macOS 'say' command could not be found."
-        if tool_name in macos:
-            return f"Install it with: {macos[tool_name]}"
-    elif tool_name in _LINUX_PACKAGES:
-        packages = _LINUX_PACKAGES[tool_name]
-        for index, (manager, template) in enumerate(_LINUX_MANAGERS):
-            if shutil.which(manager):
-                return f"Install it with: {template.format(packages[index])}"
-        return f"Install the {packages[0]} package with your distribution's package manager."
-    return f"Install '{tool_name}' and make sure it is on your PATH."
+        return "Reinstall Audiobook Maker with Homebrew."
+    packages = _LINUX_PACKAGES.get(tool_name)
+    if packages is None:
+        return f"Install {tool_name} and make sure it is on your PATH."
+    for index, (manager, template) in enumerate(_LINUX_MANAGERS):
+        if shutil.which(manager):
+            return f"Install it with: {template.format(packages[index])}"
+    return f"Install the {packages[0]} package with your distribution's package manager."
 
 
 # ----- Trash ----------------------------------------------------------------
@@ -224,7 +215,7 @@ def _freedesktop_trash(path: Path) -> None:
 
 
 def move_to_trash(path: Path) -> str:
-    """Move a file to the Bin/Trash. Returns an error description, or "" on success."""
+    """Move a file to the Bin. Returns technical error details, or "" on success."""
     if IS_MACOS:
         result = subprocess.run(
             [
@@ -240,19 +231,20 @@ def move_to_trash(path: Path) -> str:
             text=True,
             capture_output=True,
         )
-        # Finder can report an AppleScript error after moving the file.
+        # Finder can report an AppleScript error after moving the file, so
+        # check whether the original actually remains.
         if not path.exists():
             return ""
-        return result.stderr.strip() or result.stdout.strip() or "macOS gave no error message."
+        return result.stderr.strip() or result.stdout.strip() or "Finder did not move the file."
 
     errors = []
     for command in (["gio", "trash"], ["trash-put"]):
         if shutil.which(command[0]) is None:
             continue
-        result = subprocess.run(command + [str(path)], text=True, capture_output=True)
+        result = subprocess.run([*command, str(path)], text=True, capture_output=True)
         if not path.exists():
             return ""
-        errors.append(result.stderr.strip() or f"{command[0]} failed.")
+        errors.append(result.stderr.strip() or f"{command[0]} did not move the file.")
     try:
         _freedesktop_trash(path)
     except Exception as error:
@@ -262,34 +254,46 @@ def move_to_trash(path: Path) -> str:
     return " ".join(errors) or "The file could not be moved to the Trash."
 
 
-# ----- notifications --------------------------------------------------------
+# ----- notifications and sounds ---------------------------------------------
 
 
-def send_notification(title: str, message: str, failed: bool = False) -> None:
-    """Show a desktop notification, ignoring failures."""
+def notifications_label() -> str:
+    return "macOS notifications" if IS_MACOS else "Desktop notifications"
+
+
+def notification_command(message: str, failed: bool = False) -> Optional[list[str]]:
+    """Command that shows a desktop notification titled Audiobook Maker, if available."""
     if IS_MACOS:
-        script = (
-            "display notification (item 2 of argv) with title (item 1 of argv) "
-            "sound name (item 3 of argv)"
-        )
-        command = [
-            "osascript",
+        return [
+            "/usr/bin/osascript",
             "-e",
             "on run argv",
             "-e",
-            script,
+            'display notification (item 1 of argv) with title "Audiobook Maker"',
             "-e",
             "end run",
-            title,
             message,
-            "Basso" if failed else "Glass",
         ]
-    elif shutil.which("notify-send"):
-        urgency = "critical" if failed else "normal"
-        command = ["notify-send", "--app-name", "Audiobook Maker", "-u", urgency, title, message]
-    else:
-        return
-    try:
-        subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-    except OSError:
-        pass
+    notify = shutil.which("notify-send")
+    if notify is None:
+        return None
+    urgency = "critical" if failed else "normal"
+    return [notify, "--app-name=Audiobook Maker", "-u", urgency, "Audiobook Maker", message]
+
+
+def completion_sound_command(failed: bool = False) -> Optional[list[str]]:
+    """Command that plays the system's success or failure sound, if available."""
+    if IS_MACOS:
+        sound = Path("/System/Library/Sounds") / ("Basso.aiff" if failed else "Glass.aiff")
+        return ["/usr/bin/afplay", str(sound)]
+
+    event = "dialog-error" if failed else "complete"
+    canberra = shutil.which("canberra-gtk-play")
+    if canberra:
+        return [canberra, "-i", event]
+    sound = FREEDESKTOP_SOUNDS / f"{event}.oga"
+    for player in ("pw-play", "paplay"):
+        path = shutil.which(player)
+        if path and sound.is_file():
+            return [path, str(sound)]
+    return None

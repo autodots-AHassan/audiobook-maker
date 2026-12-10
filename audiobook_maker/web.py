@@ -281,6 +281,13 @@ class JobManager:
             output_format=output,
             original_action="keep",
             project_dir=job.paths.project_dir,
+            verbosity="detailed",
+            # Visitors follow progress in the page, so the server stays silent.
+            spoken_prompts=False,
+            spoken_progress=False,
+            spoken_completion=False,
+            completion_sound=False,
+            notifications=False,
         )
         options = ConversionOptions(
             non_interactive=True,

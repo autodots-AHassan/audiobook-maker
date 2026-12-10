@@ -1,5 +1,4 @@
 import json
-import subprocess
 import tempfile
 from dataclasses import fields
 from datetime import datetime
@@ -16,6 +15,7 @@ from .common import (
     Settings,
     say,
 )
+from .system import list_voices, notifications_label
 from .terminal import GoBack, Selection, choose, read_text
 
 VERBOSITY_LEVELS = ("quiet", "standard", "detailed")
@@ -24,7 +24,7 @@ FEEDBACK_LABELS = {
     "spoken_progress": "Spoken progress",
     "spoken_completion": "Spoken completion",
     "completion_sound": "Completion sound",
-    "notifications": "macOS notifications",
+    "notifications": notifications_label(),
 }
 SETTING_LABELS = {
     "project_dir": "Project folder",
@@ -39,34 +39,11 @@ SETTING_LABELS = {
 
 
 def get_installed_voices() -> list[str]:
-    result = subprocess.run(["say", "-v", "?"], text=True, capture_output=True)
-    if result.returncode != 0:
-        raise RuntimeError("Could not list the speech voices available on this Mac.")
-
-    voices: list[str] = []
-    for line in result.stdout.splitlines():
-        details = line.split("#", 1)[0].rstrip()
-        parts = details.rsplit(None, 1)
-        if len(parts) != 2:
-            continue
-
-        voice, language = parts
-        if "_" not in language:
-            continue
-
-        voice = voice.strip()
-        if voice and voice not in voices:
-            voices.append(voice)
-
-    if not voices:
-        raise RuntimeError("No usable macOS speech voices were found.")
-
-    return voices
+    return [identifier for identifier, _label in list_voices()]
 
 
 def choose_installed_voice(current_voice: Optional[str] = None) -> str:
-    voices = get_installed_voices()
-    return choose("Narration voice", [(voice, voice) for voice in voices],
+    return choose("Narration voice", [(identifier, label) for identifier, label in list_voices()],
                   selected=current_voice, searchable=True)
 
 
@@ -304,6 +281,24 @@ def setting_description(key: str, settings: Settings) -> str:
     if key == "verbosity":
         return value.title()
     return str(value)
+
+
+def settings_files() -> list[Path]:
+    """The settings file and any preserved damaged copies of it."""
+    candidates = [SETTINGS_PATH, *SETTINGS_PATH.parent.glob(f"{SETTINGS_PATH.name}.corrupt-*")]
+    return [path for path in candidates if path.is_file()]
+
+
+def forget_settings() -> list[Path]:
+    """Delete saved settings, keeping books, audiobooks, and reports. Returns what was removed."""
+    removed = settings_files()
+    for path in removed:
+        path.unlink()
+    try:
+        SETTINGS_PATH.parent.rmdir()  # only succeeds when nothing else is stored there
+    except OSError:
+        pass
+    return removed
 
 
 def reset_settings(settings: Settings, key: str) -> bool:

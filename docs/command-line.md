@@ -16,9 +16,10 @@ To convert all supported files in the configured **Books to Convert** folder:
 
 For one book outside that folder, replace the example paths with your own.
 A voice can be selected interactively and saved first. Alternatively, use the
-exact name Apple lists for the voice you want.
+exact name that `audiobook --voices` lists for the voice you want. On Linux,
+eSpeak NG voices have names such as `en-us` or `en-gb`.
 
-    say -v '?'
+    audiobook --voices
 
     audiobook --source "$HOME/Downloads/My Book.epub" \
       --project-dir "$HOME/Audiobook Maker" --output both --original keep \
@@ -27,13 +28,13 @@ exact name Apple lists for the voice you want.
 An explicit source, batch selection or conversion option such as `--output`
 can select non-interactive mode automatically. Specify a project folder, output
 format and original-file action on the command line if you have yet to save
-them. The installed voice must be valid for this Mac. If you want to supply a
+them. The installed voice must be valid for this computer. If you want to supply a
 title and author, use `--title` and `--author`. A title override requires
 `--source`. The app uses **Unknown Author** if it cannot find an author during
 an unattended run.
 
 Use `--original keep` to leave the source in place, `archive` to move it to
-**Converted Originals**, or `trash` to move it to the macOS Bin after a successful
+**Converted Originals**, or `trash` to move it to the Bin (the Trash on Linux) after a successful
 conversion. Use `keep` to convert a file in place. Choose `--output mp3`, `m4b` or `both`. Use `--force` to
 remake existing MP3 tracks. Use `--jobs 1` to process tracks one at a time.
 The default uses the available CPU cores, up to the number of tracks.
@@ -61,3 +62,10 @@ To restore just the verbosity default:
 To restore all saved preferences to their defaults:
 
     audiobook --reset-setting all
+
+To delete the saved settings file, for example before uninstalling:
+
+    audiobook --forget-settings
+
+You are asked to type `delete` first. Add `--yes` to skip the question. Books,
+audiobooks and reports are kept.

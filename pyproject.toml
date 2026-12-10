@@ -11,7 +11,7 @@ name = "audiobook-maker"
 
 dynamic = ["version"]
 
-description = "An accessible macOS command-line tool for converting PDF, TXT, DOCX, and EPUB books into MP3 and M4B audiobooks."
+description = "An accessible macOS and Linux tool, with a web interface, for converting PDF, TXT, DOCX, and EPUB books into MP3 and M4B audiobooks."
 
 readme = "README.md"
 license = "MIT"
@@ -20,6 +20,7 @@ license-files = ["LICENSE", "THIRD-PARTY-NOTICES.md"]
 requires-python = ">=3.9"
 classifiers = [
     "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
 ]
 
@@ -42,6 +43,7 @@ Changelog = "https://github.com/sitinox/audiobook-maker/blob/main/CHANGELOG.md"
 [project.scripts]
 
 audiobook = "audiobook_maker.cli:main"
+audiobook-web = "audiobook_maker.web:main"
 
 [tool.setuptools]
 
@@ -53,7 +55,7 @@ version = {attr = "audiobook_maker.__version__"}
 
 [tool.setuptools.package-data]
 
-audiobook_maker = ["CHANGELOG.md"]
+audiobook_maker = ["CHANGELOG.md", "web_static/*"]
 
 
 [project.optional-dependencies]

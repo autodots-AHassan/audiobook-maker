@@ -21,6 +21,7 @@ from .audio import (
 )
 from .chapters import (
     build_track_plan,
+    classify_front_section,
     clean_section_heading_title,
     clean_spoken_section_text,
     review_front_matter,
@@ -32,6 +33,7 @@ from .common import (
     ConversionOptions,
     ProjectPaths,
     Settings,
+    report_progress,
     say,
 )
 from .extractors import extract_source_text
@@ -39,10 +41,12 @@ from .files import unique_filename, write_report
 from .m4b import M4BChapter, create_m4b
 from .notifications import Speech
 from .settings import choose_author, choose_title, confirm, output_format_description
+from .system import narrator_label
 from .terminal import GoBack, Selection, choose
 from .text_utils import (
     clean_heading_for_filename,
     pretty_title_from_filename,
+    preview_text,
     safe_filename,
     suggest_title_author,
     word_count,
@@ -234,6 +238,64 @@ def _analyse_extracted_book(
     )
 
 
+@dataclass(frozen=True)
+class FrontSectionSummary:
+    heading: str
+    assessment: str
+    words: int
+    preview: str
+
+
+@dataclass(frozen=True)
+class BookAnalysis:
+    source_type: str
+    suggested_title: str
+    suggested_author: str
+    words_total: int
+    main_start: str
+    main_headings: list[str]
+    front_sections: list[FrontSectionSummary]
+    warnings: list[str]
+    details: list[str]
+    has_cover_art: bool
+
+
+def analyse_source(source_path: Path, settings: Settings, paths: ProjectPaths) -> BookAnalysis:
+    """Extract and analyse a book without converting it, for review in the web interface."""
+    (
+        extracted,
+        _safe_guess,
+        suggested_title,
+        suggested_author,
+        words_total,
+        warnings,
+        front_sections,
+        main_sections,
+        main_start,
+    ) = _analyse_extracted_book(source_path, settings, paths)
+
+    return BookAnalysis(
+        source_type=extracted.source_type,
+        suggested_title=suggested_title,
+        suggested_author=suggested_author,
+        words_total=words_total,
+        main_start=main_start,
+        main_headings=[section.heading for section in main_sections],
+        front_sections=[
+            FrontSectionSummary(
+                heading=section.heading or "Opening Material",
+                assessment=classify_front_section(section),
+                words=word_count(section.text),
+                preview=preview_text(section.text),
+            )
+            for section in front_sections
+        ],
+        warnings=warnings,
+        details=list(extracted.details),
+        has_cover_art=bool(extracted.cover_art),
+    )
+
+
 def _choose_book_identity(
     source_path: Path,
     suggested_title: str,
@@ -305,7 +367,11 @@ def _review_track_plan(
     run_authors: Optional[list[str]] = None,
 ) -> Optional[TrackPlan]:
     if options.non_interactive:
-        kept = book.front_sections if options.front_matter == "keep" else []
+        if options.front_matter_keep is not None:
+            wanted = set(options.front_matter_keep)
+            kept = [section for index, section in enumerate(book.front_sections) if index in wanted]
+        else:
+            kept = book.front_sections if options.front_matter == "keep" else []
         tracks = build_track_plan(book.title, book.author, kept, book.main_sections)
         return TrackPlan(tracks=tracks, kept_front=kept,
                          kept_words=sum(word_count(section.text) for section in tracks))
@@ -577,6 +643,7 @@ def _convert_tracks(
     if worker_count > 1:
         indexed_tracks.sort(key=lambda item: (-item[1].word_total, item[0]))
 
+    report_progress(0, len(tracks))
     with Speech() as speech:
         progress = TrackProgress(tracks, force, settings, speech)
         with ThreadPoolExecutor(
@@ -602,6 +669,7 @@ def _convert_tracks(
                     index = futures[future]
                     results_by_index[index] = future.result()
                     progress.completed(tracks[index])
+                    report_progress(len(results_by_index), len(tracks))
             except BaseException:
                 cancelled.set()
                 speech.stop()
@@ -674,7 +742,7 @@ def _create_m4b_output(
         output_path=output_path,
         title=book.title,
         author=book.author,
-        narrator=f"macOS {settings.voice}",
+        narrator=narrator_label(settings.voice),
         cover_path=cover_path,
         bitrate_kbps=settings.bitrate,
         extra_metadata={
