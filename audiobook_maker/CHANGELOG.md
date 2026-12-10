@@ -13,8 +13,10 @@ The project uses semantic versioning for public releases.
   preview voices, follow progress, cancel and download the results. The
   guides are under **Guide** in the web interface.
 - Share the web interface behind Caddy for a password and HTTPS. The server
-  limits uploads, storage and its queue, and deletes old books. It refuses
-  requests from other websites.
+  limits uploads, document processing, storage and its queue, and deletes
+  old books. It refuses requests from other websites. Download responses
+  disable caching, and the app and supplied proxy redact private book URLs
+  from request logs.
 - Keep the web interface running with `brew services start audiobook-maker`,
   or the systemd unit in `deploy`. Save its port and data folder with
   `audiobook-web --save`.

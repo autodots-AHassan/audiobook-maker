@@ -12,8 +12,9 @@ finished conversions and errors.
 2. Review the title, author and opening sections, then choose a voice and
    reading speed. Select **Play voice preview** to hear them.
 3. Select **Start conversion**. The page shows each finished chapter.
-4. Download the M4B audiobook, a ZIP of all files including the MP3 chapters,
-   and the conversion report.
+4. Download the files for the format you selected. M4B is available as a
+   separate download, and MP3 chapters are in the ZIP. The conversion report
+   is also available separately.
 
 EPUBs must be free of DRM. PDFs need selectable text. DOCX and TXT books work
 best when each chapter starts with a heading such as **Chapter 1**.
@@ -42,7 +43,7 @@ The browser remembers your choices for your next book.
 - **Output** selects an M4B with chapters, one MP3 per chapter, or both.
 - **Audio bitrate** applies to MP3 and M4B. 192 kbps is recommended.
 - **Advanced settings** sets how many tracks are processed at once and the
-  colour theme.
+  colour theme. Leave the worker count blank to use the server's limit.
 
 On a Mac, the server uses macOS voices. On Linux, it uses Piper voices when
 installed, otherwise eSpeak NG. Listen to Piper voices on the
@@ -55,7 +56,8 @@ files are deleted after the time shown at the bottom of the page. Books that
 are never converted are deleted after an hour.
 
 If the server is busy or out of space, it says so. Try again later. For a long
-book, a lower bitrate or a single output format needs less space.
+book, a lower bitrate or a single output format needs less space. If the
+server cannot read a book within its processing limits, try a smaller copy.
 
 ## Run the web interface
 

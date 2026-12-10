@@ -27,9 +27,10 @@ Homebrew, and uses Apple's macOS speech, sound and notification services. Those
 components are distributed under their own terms.
 
 On Linux, Audiobook Maker runs [Piper] (GPL-3.0-or-later) or [eSpeak NG]
-(GPL-3.0-or-later) as separate programs for speech. Piper is optional and is
-installed only when you ask for it. Each Piper voice has its own licence, listed
-with the voice. The web interface can run behind [Caddy] (Apache-2.0).
+(GPL-3.0-or-later) as separate programs for speech. With pipx, select the
+Piper extra to install it. The Docker image includes Piper by default. Each
+Piper voice has its own licence, listed with the voice. The web interface can
+run behind [Caddy] (Apache-2.0).
 
 [PR #20]: https://github.com/sitinox/audiobook-maker/pull/20
 [Version 1.0.0]: https://github.com/sitinox/audiobook-maker/blob/v1.0.0/LICENSE

@@ -38,7 +38,8 @@ If you used the old Audiobook Maker installer, follow the [migration steps].
 
        audiobook --download-voice en_US-lessac-medium
 
-Without Piper voices, Audiobook Maker uses eSpeak NG. Run `audiobook --voices`
+For an eSpeak NG installation, omit `[piper]` from the pipx command and skip
+the voice download. Run `audiobook --voices`
 to list the installed voices. To choose the speech engine, set
 `AUDIOBOOK_MAKER_SPEECH_ENGINE` to `macos`, `piper` or `espeak`. Notifications,
 the completion sound and the Bin use your desktop's tools when available.
@@ -98,12 +99,13 @@ guides under **Guide**.
 
 To keep it running, start it as a service. On a Mac run
 `brew services start audiobook-maker`. On Linux use
-`deploy/audiobook-web.service`. Save a port or data folder with
-`audiobook-web --save`.
+`deploy/audiobook-web.service`. To save a different port, run
+`audiobook-web --port 8100 --save` and restart the server.
 
 To share the web interface, put it behind [Caddy] for a password and HTTPS.
-Edit `deploy/example.env` as described in it and save it as `deploy/.env`.
-Then run both with Docker.
+Copy `deploy/example.env` to `deploy/.env` and replace the placeholder
+password hash. For HTTPS, set `AUDIOBOOK_SITE` to your domain and make ports
+80 and 443 reachable. Then run both with Docker.
 
     cd deploy
     docker compose up -d --build

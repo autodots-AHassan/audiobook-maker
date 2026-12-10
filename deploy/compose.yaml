@@ -10,7 +10,7 @@ services:
     build:
       context: ..
       args:
-        PIPER_VOICES: ${PIPER_VOICES:-en_US-lessac-medium}
+        PIPER_VOICES: ${PIPER_VOICES-en_US-lessac-medium}
     command:
       - audiobook-web
       - --host=0.0.0.0
@@ -35,7 +35,7 @@ services:
       AUDIOBOOK_SITE: ${AUDIOBOOK_SITE:-:80}
       AUDIOBOOK_USER: ${AUDIOBOOK_USER:-reader}
       AUDIOBOOK_PASSWORD_HASH: ${AUDIOBOOK_PASSWORD_HASH:?Set AUDIOBOOK_PASSWORD_HASH in .env (see README.md)}
-      AUDIOBOOK_MAX_UPLOAD: ${MAX_UPLOAD_MB:-100}MB
+      AUDIOBOOK_MAX_UPLOAD: ${MAX_UPLOAD_MB:-100}MiB
       AUDIOBOOK_UPSTREAM: audiobook:8000
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
