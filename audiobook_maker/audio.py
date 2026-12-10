@@ -1,3 +1,5 @@
+import re
+import shutil
 import subprocess
 from datetime import datetime
 from functools import lru_cache
@@ -37,6 +39,34 @@ def _speech_voice_identifier(voice_name: str) -> Optional[str]:
     return None
 
 
+def speech_engine() -> str:
+    """Return "macos" when the say command exists, otherwise "espeak" when espeak-ng does."""
+    if shutil.which("say") is None and shutil.which("espeak-ng") is not None:
+        return "espeak"
+    return "macos"
+
+
+def narrator_label(voice: str) -> str:
+    return f"{'eSpeak NG' if speech_engine() == 'espeak' else 'macOS'} {voice}"
+
+
+def get_espeak_voices() -> list[tuple[str, str]]:
+    """Return (identifier, display name) pairs for the installed espeak-ng voices."""
+    result = subprocess.run(["espeak-ng", "--voices"], text=True, capture_output=True)
+    if result.returncode != 0:
+        raise RuntimeError("Could not list the espeak-ng voices installed on this computer.")
+
+    voices: list[tuple[str, str]] = []
+    for line in result.stdout.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 5 or parts[4].startswith("mb/"):
+            continue
+        identifier = parts[1]
+        if re.fullmatch(r"[a-z0-9-]+", identifier):
+            voices.append((identifier, parts[3].replace("_", " ")))
+    return voices
+
+
 def prepare_speech_voice(voice_name: str) -> bool:
     return _speech_voice_identifier(voice_name) is not None
 
@@ -47,6 +77,23 @@ def _create_speech_audio(
     settings: Settings,
     text: Optional[str] = None,
 ) -> None:
+    if speech_engine() == "espeak":
+        run_command(
+            [
+                "espeak-ng",
+                "-v",
+                settings.voice,
+                "-s",
+                str(settings.rate),
+                "-f",
+                str(text_file),
+                "-w",
+                str(aiff_file),
+            ],
+            f"Creating speech audio: {aiff_file.name}",
+        )
+        return
+
     identifier = _speech_voice_identifier(settings.voice)
 
     if (
@@ -159,7 +206,8 @@ def create_audio_from_text(
     settings: Settings,
     text: Optional[str] = None,
 ) -> None:
-    aiff_file = temp_dir / (mp3_file.stem + ".aiff")
+    suffix = ".wav" if speech_engine() == "espeak" else ".aiff"
+    aiff_file = temp_dir / (mp3_file.stem + suffix)
     _create_speech_audio(text_file, aiff_file, settings, text)
     _encode_mp3_with_ffmpeg(aiff_file, mp3_file, settings)
     aiff_file.unlink(missing_ok=True)
@@ -221,7 +269,7 @@ def tag_mp3(
     tags.add(TPE2(encoding=3, text=author))
     tags.add(TRCK(encoding=3, text=f"{track_number}/{total_tracks}"))
     tags.add(TCON(encoding=3, text="Audiobook"))
-    tags.add(COMM(encoding=3, lang="eng", desc="Narrator", text=f"macOS {settings.voice}"))
+    tags.add(COMM(encoding=3, lang="eng", desc="Narrator", text=narrator_label(settings.voice)))
     tags.add(
         COMM(
             encoding=3,

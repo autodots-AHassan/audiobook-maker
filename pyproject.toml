@@ -46,6 +46,7 @@ Changelog = "https://github.com/sitinox/audiobook-maker/blob/main/CHANGELOG.md"
 [project.scripts]
 
 audiobook = "audiobook_maker.cli:main"
+audiobook-web = "audiobook_maker.web:main"
 
 [tool.setuptools]
 

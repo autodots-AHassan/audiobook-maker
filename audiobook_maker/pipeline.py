@@ -14,7 +14,9 @@ from .audio import (
     estimate_duration_seconds,
     format_duration,
     get_audio_duration,
+    narrator_label,
     prepare_speech_voice,
+    speech_engine,
     tag_mp3,
 )
 from .chapters import (
@@ -688,7 +690,7 @@ def _create_m4b_output(
         output_path=output_plan.m4b_output_dir / f"{book.book_title}.m4b",
         title=book.title,
         author=book.author,
-        narrator=f"macOS {settings.voice}",
+        narrator=narrator_label(settings.voice),
         cover_path=cover_path,
         bitrate_kbps=settings.bitrate,
         extra_metadata={
@@ -750,7 +752,13 @@ def _run_conversion(
         worker_count = _conversion_worker_count(jobs, len(prepared_tracks))
         report.append(
             "Speech synthesis engine: "
-            + ("native macOS API" if native_speech_api else "say command")
+            + (
+                "espeak-ng command"
+                if speech_engine() == "espeak"
+                else "native macOS API"
+                if native_speech_api
+                else "say command"
+            )
         )
         report.append("MP3 encoding engine: FFmpeg command")
         report.append(f"Track processing workers: {worker_count}")
