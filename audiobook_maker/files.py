@@ -1,9 +1,9 @@
 import shutil
-import subprocess
 from pathlib import Path
 from typing import Optional
 
 from .common import DEBUG, SUPPORTED_EXTENSIONS
+from .system import move_to_trash
 
 
 def unique_destination(directory: Path, source_name: str) -> Path:
@@ -35,30 +35,13 @@ def handle_successful_original(
         return f"Original saved in Converted Originals as {destination.name}"
 
     if action == "trash":
-        result = subprocess.run(
-            [
-                "osascript",
-                "-e",
-                "on run argv",
-                "-e",
-                'tell application "Finder" to delete POSIX file (item 1 of argv)',
-                "-e",
-                "end run",
-                str(source_path),
-            ],
-            text=True,
-            capture_output=True,
-        )
-        # Finder can report an AppleScript error after moving the file.
-        # Check whether the original actually remains before declaring failure.
-        if not source_path.exists():
+        detail = move_to_trash(source_path)
+        if not detail:
             return "Original moved to the Bin."
 
-        message = (
-            "The original is still in its folder. Check that Finder can move it to the Bin."
-        )
+        message = "The original is still in its folder. Check that it can be moved to the Bin."
         if DEBUG.get():
-            message += f"\n{result.stderr.strip() or result.stdout.strip()}"
+            message += f"\n{detail}"
         raise RuntimeError(message)
 
     return "Original kept in place."

@@ -8,7 +8,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
-from typing import Optional
+from typing import Callable, Optional
 
 try:
     import docx
@@ -21,17 +21,26 @@ except ImportError:
     BeautifulSoup = None
 
 from . import __version__
+from .system import (
+    application_data_dir,
+    check_speech_engine,
+    default_rate,
+    default_voice,
+    install_hint,
+)
 
 VERSION = f"v{__version__}"
-DEFAULT_VOICE = "Daniel (Enhanced)"
-DEFAULT_RATE = 325
+# Defaults follow the speech engine: macOS voices, or eSpeak NG on Linux.
+DEFAULT_VOICE = default_voice()
+DEFAULT_RATE = default_rate()
 MIN_SPEECH_RATE = 80
 MAX_SPEECH_RATE = 500
 DEFAULT_BITRATE = 192
 SAMPLE_RATE = 44100
 SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".docx", ".epub"}
 
-APPLICATION_SUPPORT_DIR = Path.home() / "Library" / "Application Support" / "Audiobook Maker"
+# ~/Library/Application Support/Audiobook Maker on macOS, ~/.config/audiobook-maker on Linux.
+APPLICATION_SUPPORT_DIR = application_data_dir()
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SETTINGS_DIR = (
     SOURCE_ROOT / ".audiobook-maker-dev"
@@ -202,6 +211,8 @@ class ConversionOptions:
     author: Optional[str] = None
     front_matter: Optional[str] = None
     jobs: Optional[int] = None
+    # Indexes of detected front-matter sections to keep; overrides front_matter.
+    front_matter_keep: Optional[tuple[int, ...]] = None
 
 
 @dataclass
@@ -232,8 +243,35 @@ class ExtractedSource:
     details: list[str] = field(default_factory=list)
 
 
+_say_listener: Optional[Callable[[str], None]] = None
+_progress_listener: Optional[Callable[[int, int], None]] = None
+
+
+def set_say_listener(listener: Optional[Callable[[str], None]]) -> None:
+    """Send progress messages to a callback instead of standard output (used by the web server)."""
+    global _say_listener
+    _say_listener = listener
+
+
+def set_progress_listener(listener: Optional[Callable[[int, int], None]]) -> None:
+    """Receive (finished tracks, total tracks) while a book converts."""
+    global _progress_listener
+    _progress_listener = listener
+
+
+def report_progress(done: int, total: int) -> None:
+    listener = _progress_listener
+    if listener is not None:
+        listener(done, total)
+
+
 def say(message: str = "") -> None:
-    print("".join(char for char in message if char.isprintable() or char in "\n\t"), flush=True)
+    cleaned = "".join(char for char in message if char.isprintable() or char in "\n\t")
+    listener = _say_listener
+    if listener is not None:
+        listener(cleaned)
+        return
+    print(cleaned, flush=True)
 
 
 def run_command(command: list[str], description: str) -> subprocess.CompletedProcess:
@@ -266,6 +304,9 @@ def check_tool(tool_name: str) -> None:
     if shutil.which(tool_name) is not None:
         return
 
-    if tool_name == "say":
-        raise RuntimeError("The macOS speech service is unavailable. Try restarting your Mac.")
-    raise RuntimeError("A component needed for conversion is missing. Reinstall Audiobook Maker with Homebrew.")
+    if tool_name in {"say", "espeak-ng"}:
+        check_speech_engine()
+        return
+    raise RuntimeError(
+        f"A component needed for conversion is missing ({tool_name}). {install_hint(tool_name)}"
+    )

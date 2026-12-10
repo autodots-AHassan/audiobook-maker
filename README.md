@@ -1,10 +1,14 @@
 # Audiobook Maker
 
-Turn PDF, EPUB, DOCX and TXT books into audiobooks using the voices on your Mac.
-Choose a single M4B with chapters, one MP3 per chapter, or both. Audiobook Maker
-runs in Terminal with keyboard navigation and optional spoken feedback.
+Turn PDF, EPUB, DOCX and TXT books into audiobooks using the voices on your
+computer: macOS voices on a Mac, or eSpeak NG on Linux. Choose a single M4B with
+chapters, one MP3 per chapter, or both. Audiobook Maker runs in Terminal with
+keyboard navigation and optional spoken feedback, or in a web browser with
+`audiobook-web`.
 
 ## Install
+
+### macOS
 
 1. Open Terminal. Press Command–Space, type **Terminal**, then press Return.
 2. If you need Homebrew, follow the [Homebrew installation instructions].
@@ -19,6 +23,24 @@ runs in Terminal with keyboard navigation and optional spoken feedback.
 
 If you used the old Audiobook Maker installer, follow the [migration steps].
 
+### Linux
+
+Install the tools Audiobook Maker uses, then install the app with pipx. On
+Debian or Ubuntu:
+
+    sudo apt install pipx ffmpeg poppler-utils espeak-ng
+    pipx ensurepath
+    pipx install git+https://github.com/sitinox/audiobook-maker
+
+On Fedora use `sudo dnf install pipx ffmpeg poppler-utils espeak-ng`, and on
+Arch use `sudo pacman -S python-pipx ffmpeg poppler espeak-ng`. Run
+`audiobook --voices` to list the eSpeak NG voices. Completion sounds use
+`canberra-gtk-play`, `pw-play` or `paplay`, notifications use `notify-send`,
+and **Move to Bin** uses your desktop's Trash. Missing extras are skipped.
+
+Audiobook Maker detects the speech engine when it starts. To choose one
+yourself, set `AUDIOBOOK_MAKER_SPEECH_ENGINE` to `macos` or `espeak`.
+
 ## Convert a book
 
 Use **Up** and **Down** to move, **Return** to select, **Escape** to go back
@@ -32,7 +54,8 @@ At the reading speed prompt, **r** repeats immediately.
 1. Run `audiobook` and select **Choose books**. On the first run, choose a
    project folder, an audio format and what to do with original books.
 2. Put a copy of your book in **Books to Convert** in that folder. If you
-   accepted the suggested folder, open it in Finder with this command.
+   accepted the suggested folder, open it with this command. On Linux, use
+   `xdg-open` instead of `open`.
 
        open "$HOME/Audiobook Maker/Books to Convert"
 
@@ -59,11 +82,28 @@ one preference or all preferences. To view settings, run
 - **Detailed** adds chapter-by-chapter results and narration details.
 
 Spoken prompts, spoken progress, spoken completion, the completion sound and
-macOS notifications have separate switches. With VoiceOver reading Terminal,
+notifications have separate switches. With VoiceOver reading Terminal,
 leave app speech off unless you want both voices.
 
 If your saved project folder is missing, choose **Books and audio**, then
 **Project folder**, and enter the folder where you keep your books.
+
+## Use the web interface
+
+Run `audiobook-web`, then open <http://127.0.0.1:8000> in a browser. Upload a
+book, review the title, author and opening sections, choose a voice, reading
+speed, audio format and bitrate, then download the M4B, the MP3 chapters as a
+ZIP and the report. Converted files are deleted after 24 hours.
+
+    audiobook-web --host 127.0.0.1 --port 8000 --data-dir "$HOME/audiobook-web" \
+      --max-upload-mb 200 --keep-hours 24 --max-workers 4
+
+The web interface has no sign-in. Keep the default `127.0.0.1` address, or put
+it behind a reverse proxy with authentication and HTTPS before you share it.
+The included `Dockerfile` runs it on Linux with eSpeak NG:
+
+    docker build -t audiobook-maker .
+    docker run -p 8000:8000 -v audiobook-data:/data audiobook-maker
 
 ## Update or uninstall
 
@@ -76,6 +116,14 @@ To remove Audiobook Maker, run this command. Your settings and project files
 stay on your Mac for a future reinstall.
 
     brew uninstall sitinox/tap/audiobook-maker
+
+On Linux, update with `pipx upgrade audiobook-maker` and remove with
+`pipx uninstall audiobook-maker`. Settings and project files stay.
+
+To delete your saved settings as well, run this before uninstalling. Your books
+and audiobooks are never deleted.
+
+    audiobook --forget-settings
 
 See the [command-line guide] for unattended conversion, or run `audiobook --help`.
 For release notes, see the [changelog]. Audiobook Maker uses the [MIT licence].

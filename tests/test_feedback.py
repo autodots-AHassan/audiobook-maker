@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from test_settings_menus import feed_keys
 
-from audiobook_maker import cli, notifications, pipeline, settings, terminal
+from audiobook_maker import cli, notifications, pipeline, settings, system, terminal
 from audiobook_maker.chapters import review_front_matter
 from audiobook_maker.common import Section, Settings
 from audiobook_maker.terminal import Key
@@ -21,14 +21,25 @@ def test_completion_channels_are_independent(monkeypatch, feature):
         "spoken_completion": feature in {"spoken_completion", "all"},
     }
     notifications.notify_run_complete(2, 1, Settings(**choices))
-    expected = {"notifications": "osascript", "completion_sound": "afplay", "spoken_completion": "say"}
-    assert [command[0].rsplit("/", 1)[1] for command in commands] == [
-        executable for name, executable in expected.items() if choices[name]
+    # Commands follow the detected platform; unavailable tools are skipped.
+    message = notifications.run_summary(2, 1)
+    expected = {
+        "notifications": system.notification_command(message, failed=True),
+        "completion_sound": system.completion_sound_command(failed=True),
+        "spoken_completion": system.speak_command(message),
+    }
+    assert commands == [
+        command for name, command in expected.items() if choices[name] and command is not None
     ]
-    if choices["notifications"]:
-        assert "sound name" not in " ".join(commands[0])
-    if choices["completion_sound"]:
-        assert any(command[-1].endswith("Basso.aiff") for command in commands)
+    if system.IS_MACOS:
+        executables = {"notifications": "osascript", "completion_sound": "afplay", "spoken_completion": "say"}
+        assert [command[0].rsplit("/", 1)[1] for command in commands] == [
+            executable for name, executable in executables.items() if choices[name]
+        ]
+        if choices["notifications"]:
+            assert "sound name" not in " ".join(commands[0])
+        if choices["completion_sound"]:
+            assert any(command[-1].endswith("Basso.aiff") for command in commands)
 
 
 @pytest.mark.parametrize(

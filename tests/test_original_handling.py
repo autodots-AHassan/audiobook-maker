@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import audiobook_maker.files as files
+import audiobook_maker.system as system
 
 
 def test_keep_leaves_original_in_place(tmp_path):
@@ -80,7 +81,8 @@ def test_trash_reports_success_when_original_disappears(tmp_path, monkeypatch):
 
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(files.subprocess, "run", fake_run)
+    monkeypatch.setattr(system, "IS_MACOS", True)
+    monkeypatch.setattr(system.subprocess, "run", fake_run)
 
     result = files.handle_successful_original(
         source,

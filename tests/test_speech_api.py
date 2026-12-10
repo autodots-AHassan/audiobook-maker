@@ -32,6 +32,8 @@ def test_speech_audio_falls_back_to_say_without_pyobjc(tmp_path, monkeypatch):
     commands = []
 
     monkeypatch.setattr(audio, "NSSpeechSynthesizer", None)
+    # This exercises the macOS branch, whatever platform runs the tests.
+    monkeypatch.setattr(audio, "speech_engine", lambda: "macos")
     monkeypatch.setattr(
         audio,
         "run_command",

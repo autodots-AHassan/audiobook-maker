@@ -1092,7 +1092,7 @@ def extract_epub_text(source_path: Path, output_text_path: Path) -> ExtractedSou
     try:
         book = _read_epub(source_path)
     except (KeyError, ET.ParseError, zipfile.BadZipFile) as error:
-        raise ValueError("Could not open this EPUB. Check that it opens on your Mac, or try another copy.") from error
+        raise ValueError("Could not open this EPUB. Check that it opens on this computer, or try another copy.") from error
     metadata_title = book.title
     metadata_author = book.author
     cover_art = book.cover
