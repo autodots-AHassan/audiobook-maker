@@ -1,5 +1,3 @@
-import re
-import shutil
 import subprocess
 from datetime import datetime
 from functools import lru_cache
@@ -24,6 +22,7 @@ except ImportError:
     MP3 = None
 
 from .common import SAMPLE_RATE, Settings, run_command
+from .system import narrator_label, speech_engine
 
 
 @lru_cache(maxsize=None)
@@ -37,34 +36,6 @@ def _speech_voice_identifier(voice_name: str) -> Optional[str]:
             return str(identifier)
 
     return None
-
-
-def speech_engine() -> str:
-    """Return "macos" when the say command exists, otherwise "espeak" when espeak-ng does."""
-    if shutil.which("say") is None and shutil.which("espeak-ng") is not None:
-        return "espeak"
-    return "macos"
-
-
-def narrator_label(voice: str) -> str:
-    return f"{'eSpeak NG' if speech_engine() == 'espeak' else 'macOS'} {voice}"
-
-
-def get_espeak_voices() -> list[tuple[str, str]]:
-    """Return (identifier, display name) pairs for the installed espeak-ng voices."""
-    result = subprocess.run(["espeak-ng", "--voices"], text=True, capture_output=True)
-    if result.returncode != 0:
-        raise RuntimeError("Could not list the espeak-ng voices installed on this computer.")
-
-    voices: list[tuple[str, str]] = []
-    for line in result.stdout.splitlines()[1:]:
-        parts = line.split()
-        if len(parts) < 5 or parts[4].startswith("mb/"):
-            continue
-        identifier = parts[1]
-        if re.fullmatch(r"[a-z0-9-]+", identifier):
-            voices.append((identifier, parts[3].replace("_", " ")))
-    return voices
 
 
 def prepare_speech_voice(voice_name: str) -> bool:

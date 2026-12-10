@@ -14,13 +14,12 @@ from .audio import (
     estimate_duration_seconds,
     format_duration,
     get_audio_duration,
-    narrator_label,
     prepare_speech_voice,
-    speech_engine,
     tag_mp3,
 )
 from .chapters import (
     build_track_plan,
+    classify_front_section,
     clean_section_heading_title,
     clean_spoken_section_text,
     review_front_matter,
@@ -31,15 +30,18 @@ from .common import (
     ConversionOptions,
     ProjectPaths,
     Settings,
+    report_progress,
     say,
 )
 from .extractors import extract_source_text
 from .files import unique_filename, write_report
 from .m4b import M4BChapter, create_m4b
 from .settings import ask, choose_author, choose_title, output_format_description
+from .system import narrator_label, speech_engine
 from .text_utils import (
     clean_heading_for_filename,
     pretty_title_from_filename,
+    preview_text,
     safe_filename,
     suggest_title_author,
     word_count,
@@ -233,6 +235,64 @@ def _analyse_extracted_book(
     )
 
 
+@dataclass(frozen=True)
+class FrontSectionSummary:
+    heading: str
+    assessment: str
+    words: int
+    preview: str
+
+
+@dataclass(frozen=True)
+class BookAnalysis:
+    source_type: str
+    suggested_title: str
+    suggested_author: str
+    words_total: int
+    main_start: str
+    main_headings: list[str]
+    front_sections: list[FrontSectionSummary]
+    warnings: list[str]
+    details: list[str]
+    has_cover_art: bool
+
+
+def analyse_source(source_path: Path, settings: Settings, paths: ProjectPaths) -> BookAnalysis:
+    """Extract and analyse a book without converting it, for front-end review."""
+    (
+        extracted,
+        _safe_guess,
+        suggested_title,
+        suggested_author,
+        words_total,
+        warnings,
+        front_sections,
+        main_sections,
+        main_start,
+    ) = _analyse_extracted_book(source_path, settings, paths)
+
+    return BookAnalysis(
+        source_type=extracted.source_type,
+        suggested_title=suggested_title,
+        suggested_author=suggested_author,
+        words_total=words_total,
+        main_start=main_start,
+        main_headings=[section.heading for section in main_sections],
+        front_sections=[
+            FrontSectionSummary(
+                heading=section.heading or "Opening Material",
+                assessment=classify_front_section(section),
+                words=word_count(section.text),
+                preview=preview_text(section.text),
+            )
+            for section in front_sections
+        ],
+        warnings=warnings,
+        details=list(extracted.details),
+        has_cover_art=bool(extracted.cover_art),
+    )
+
+
 def _choose_book_identity(
     source_path: Path,
     suggested_title: str,
@@ -330,7 +390,12 @@ def _review_track_plan(
     settings: Settings,
     options: ConversionOptions,
 ) -> Optional[TrackPlan]:
-    if options.non_interactive:
+    if options.non_interactive and options.front_matter_keep is not None:
+        wanted = set(options.front_matter_keep)
+        kept_front = [
+            section for index, section in enumerate(book.front_sections) if index in wanted
+        ]
+    elif options.non_interactive:
         kept_front = book.front_sections if options.front_matter == "keep" else []
     else:
         kept_front = review_front_matter(book.front_sections)
@@ -616,18 +681,23 @@ def _convert_tracks(
     say(f"Processing tracks with {worker_count} {worker_label}.")
     prepare_speech_voice(settings.voice)
 
+    report_progress(0, len(tracks))
+
     if worker_count == 1:
-        return [
-            _convert_prepared_track(
-                track,
-                book=book,
-                settings=settings,
-                force=force,
-                temp_dir=temp_dir,
-                total_tracks=len(tracks),
+        serial_results = []
+        for track in tracks:
+            serial_results.append(
+                _convert_prepared_track(
+                    track,
+                    book=book,
+                    settings=settings,
+                    force=force,
+                    temp_dir=temp_dir,
+                    total_tracks=len(tracks),
+                )
             )
-            for track in tracks
-        ]
+            report_progress(len(serial_results), len(tracks))
+        return serial_results
 
     indexed_tracks = sorted(
         enumerate(tracks),
@@ -654,6 +724,7 @@ def _convert_tracks(
         try:
             for future in as_completed(futures):
                 results[futures[future]] = future.result()
+                report_progress(len(results), len(tracks))
         except BaseException:
             for future in futures:
                 future.cancel()

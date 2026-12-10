@@ -1,6 +1,9 @@
 import os
 import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = REPOSITORY_ROOT / "Install Audiobook Maker.command"
@@ -30,6 +33,7 @@ def test_installer_declares_release_version():
     assert "refs/tags/$VERSION.zip" in contents
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="The .command installer only runs on macOS.")
 def test_installer_is_idempotent_and_uninstaller_preserves_user_data(tmp_path):
     support_dir = tmp_path / "Application Support" / "Audiobook Maker"
     venv_dir = support_dir / "venv"
