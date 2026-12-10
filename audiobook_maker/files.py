@@ -1,9 +1,9 @@
 import shutil
-import subprocess
 from pathlib import Path
 from typing import Optional
 
 from .common import SUPPORTED_EXTENSIONS
+from .system import move_to_trash
 
 
 def unique_destination(directory: Path, source_name: str) -> Path:
@@ -35,31 +35,9 @@ def handle_successful_original(
         return f"Original moved to Converted Originals as: {destination.name}"
 
     if action == "trash":
-        result = subprocess.run(
-            [
-                "osascript",
-                "-e",
-                "on run argv",
-                "-e",
-                'tell application "Finder" to delete POSIX file (item 1 of argv)',
-                "-e",
-                "end run",
-                str(source_path),
-            ],
-            text=True,
-            capture_output=True,
-        )
-        # Finder can report an AppleScript error after moving the file.
-        # Check whether the original actually remains before declaring failure.
-        if not source_path.exists():
+        error_detail = move_to_trash(source_path)
+        if not error_detail:
             return "Original moved to the Bin."
-
-        error_detail = (
-            result.stderr.strip()
-            or result.stdout.strip()
-            or "macOS did not provide an error message."
-        )
-
         raise RuntimeError(
             "The audiobook was created, but the original is still present "
             "and could not be moved to the Bin. " + error_detail

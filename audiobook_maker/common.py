@@ -26,17 +26,19 @@ except ImportError:
     BeautifulSoup = None
 
 from . import __version__
+from .system import application_data_dir, default_rate, default_voice, install_hint
 
 VERSION = f"v{__version__}"
-DEFAULT_VOICE = "Daniel (Enhanced)"
-DEFAULT_RATE = 325
+# Defaults follow the speech engine: macOS voices, or eSpeak NG on Linux.
+DEFAULT_VOICE = default_voice()
+DEFAULT_RATE = default_rate()
 MIN_SPEECH_RATE = 80
 MAX_SPEECH_RATE = 500
 DEFAULT_BITRATE = 192
 SAMPLE_RATE = 44100
 SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".docx", ".epub"}
 
-APPLICATION_SUPPORT_DIR = Path.home() / "Library" / "Application Support" / "Audiobook Maker"
+APPLICATION_SUPPORT_DIR = application_data_dir()
 SETTINGS_PATH = APPLICATION_SUPPORT_DIR / "settings.json"
 
 
@@ -191,6 +193,8 @@ class ConversionOptions:
     author: Optional[str] = None
     front_matter: Optional[str] = None
     jobs: Optional[int] = None
+    # Indexes of detected front-matter sections to keep; overrides front_matter.
+    front_matter_keep: Optional[tuple[int, ...]] = None
 
 
 @dataclass
@@ -230,6 +234,21 @@ def set_say_listener(listener: Optional[Callable[[str], None]]) -> None:
     _say_listener = listener
 
 
+_progress_listener: Optional[Callable[[int, int], None]] = None
+
+
+def set_progress_listener(listener: Optional[Callable[[int, int], None]]) -> None:
+    """Receive (finished tracks, total tracks) while a book converts."""
+    global _progress_listener
+    _progress_listener = listener
+
+
+def report_progress(done: int, total: int) -> None:
+    listener = _progress_listener
+    if listener is not None:
+        listener(done, total)
+
+
 def say(message: str = "") -> None:
     listener = _say_listener
     if listener is not None:
@@ -253,11 +272,5 @@ def check_tool(tool_name: str) -> None:
     if shutil.which(tool_name) is not None:
         return
 
-    install_hints = {
-        "ffmpeg": "Install it with: brew install ffmpeg",
-        "ffprobe": "Install it with: brew install ffmpeg",
-        "pdftotext": "Install it with: brew install poppler",
-        "say": "The macOS 'say' command could not be found. Audiobook Maker requires macOS.",
-    }
-    hint = install_hints.get(tool_name, f"Install '{tool_name}' and make sure it is on your PATH.")
+    hint = install_hint(tool_name)
     raise RuntimeError(f"Missing required tool: {tool_name}. {hint}")

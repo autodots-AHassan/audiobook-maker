@@ -23,11 +23,9 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from .audio import get_espeak_voices, speech_engine
 from .common import (
     DEFAULT_BITRATE,
     DEFAULT_RATE,
-    DEFAULT_VOICE,
     MAX_SPEECH_RATE,
     MIN_SPEECH_RATE,
     SUPPORTED_EXTENSIONS,
@@ -39,7 +37,7 @@ from .common import (
     set_say_listener,
 )
 from .pipeline import ConversionOutcome, process_source
-from .settings import get_installed_voices
+from .system import list_voices, speech_engine_name
 
 BITRATES = (128, 192, 256, 320)
 OUTPUT_FORMATS = ("mp3", "m4b", "both")
@@ -247,20 +245,7 @@ class JobManager:
 
 
 def _available_voices() -> list[dict]:
-    if speech_engine() == "espeak":
-        voices = [{"id": ident, "name": f"{name} ({ident})"} for ident, name in get_espeak_voices()]
-        preferred = ("en-us", "en-gb", "en")
-    else:
-        voices = [{"id": name, "name": name} for name in get_installed_voices()]
-        preferred = (DEFAULT_VOICE, "Daniel", "Samantha", "Alex")
-    if not voices:
-        raise RuntimeError("No speech voices are installed on this server.")
-    for wanted in reversed(preferred):
-        for index, voice in enumerate(voices):
-            if voice["id"] == wanted:
-                voices.insert(0, voices.pop(index))
-                break
-    return voices
+    return [{"id": identifier, "name": label} for identifier, label in list_voices()]
 
 
 def make_handler(manager: JobManager, max_upload_bytes: int):
@@ -306,7 +291,7 @@ def make_handler(manager: JobManager, max_upload_bytes: int):
                         "rate": {
                             "min": MIN_SPEECH_RATE,
                             "max": MAX_SPEECH_RATE,
-                            "default": DEFAULT_RATE if speech_engine() == "macos" else 175,
+                            "default": DEFAULT_RATE,
                         },
                         "bitrates": list(BITRATES),
                         "default_bitrate": DEFAULT_BITRATE,
@@ -435,7 +420,7 @@ def main(argv=None) -> int:
     server.daemon_threads = True
     shown_host = "localhost" if args.host in ("127.0.0.1", "0.0.0.0", "") else args.host
     print(f"Audiobook Maker {VERSION} web server", flush=True)
-    print(f"Speech engine: {'macOS' if speech_engine() == 'macos' else 'eSpeak NG'}", flush=True)
+    print(f"Speech engine: {speech_engine_name()}", flush=True)
     print(f"Data folder: {data_dir}", flush=True)
     print(f"Open http://{shown_host}:{server.server_address[1]}/ in a browser.", flush=True)
     try:

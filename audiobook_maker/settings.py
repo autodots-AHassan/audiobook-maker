@@ -1,5 +1,4 @@
 import json
-import subprocess
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -16,45 +15,25 @@ from .common import (
     Settings,
     say,
 )
+from .system import list_voices
 
 
 def get_installed_voices() -> list[str]:
-    result = subprocess.run(["say", "-v", "?"], text=True, capture_output=True)
-    if result.returncode != 0:
-        raise RuntimeError("Could not list the speech voices available on this Mac.")
-
-    voices: list[str] = []
-    for line in result.stdout.splitlines():
-        details = line.split("#", 1)[0].rstrip()
-        parts = details.rsplit(None, 1)
-        if len(parts) != 2:
-            continue
-
-        voice, language = parts
-        if "_" not in language:
-            continue
-
-        voice = voice.strip()
-        if voice and voice not in voices:
-            voices.append(voice)
-
-    if not voices:
-        raise RuntimeError("No usable macOS speech voices were found.")
-
-    return voices
+    return [identifier for identifier, _label in list_voices()]
 
 
 def choose_installed_voice(current_voice: Optional[str] = None) -> str:
-    voices = get_installed_voices()
+    choices = list_voices()
+    voices = [identifier for identifier, _label in choices]
 
     if current_voice and current_voice not in voices:
-        say(f'The saved voice "{current_voice}" is not available on this Mac.')
+        say(f'The saved voice "{current_voice}" is not installed on this computer.')
 
     while True:
         say("")
-        say("Voices available on this Mac:")
-        for number, voice in enumerate(voices, start=1):
-            say(f"{number}. {voice}")
+        say("Voices available on this computer:")
+        for number, (_identifier, label) in enumerate(choices, start=1):
+            say(f"{number}. {label}")
 
         choice = ask("Type the number of the voice you want, or type r to repeat the list.").lower()
 

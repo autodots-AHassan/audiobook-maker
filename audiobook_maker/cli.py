@@ -32,6 +32,7 @@ from .settings import (
     output_format_description,
     save_settings,
 )
+from .system import check_speech_engine, list_voices, speech_engine_name
 
 
 def speech_rate(value: str) -> int:
@@ -107,7 +108,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--force", action="store_true", help="Remake MP3 files even if they already exist."
     )
-    parser.add_argument("--voice", help="Override the saved macOS voice for this run and save it.")
+    parser.add_argument(
+        "--voice",
+        help="Override the saved voice for this run and save it (a macOS voice name, or an eSpeak NG voice such as en-us on Linux).",
+    )
     parser.add_argument(
         "--rate",
         type=speech_rate,
@@ -133,6 +137,12 @@ def parse_args() -> argparse.Namespace:
         "--settings",
         action="store_true",
         help="Show current settings and project folders, then exit.",
+    )
+    parser.add_argument(
+        "--voices",
+        dest="list_voices",
+        action="store_true",
+        help="List the installed speech voices, then exit.",
     )
     parser.add_argument(
         "--changelog", action="store_true", help="Show the built-in changelog, then exit."
@@ -177,6 +187,8 @@ def conversion_options_from_args(args: argparse.Namespace) -> ConversionOptions:
 def show_settings(settings: Settings, paths: ProjectPaths) -> None:
 
     say(f"Audiobook Maker {VERSION}")
+
+    say(f"Speech engine: {speech_engine_name()}")
 
     say(f"Voice: {settings.voice}")
 
@@ -302,7 +314,7 @@ def _check_voice_non_interactively(voice: str) -> str:
 
     if voice not in available:
         raise RuntimeError(
-            f'The voice "{voice}" is not installed on this Mac. '
+            f'The voice "{voice}" is not installed on this computer. '
             "Choose an installed voice with --voice."
         )
 
@@ -324,6 +336,13 @@ def main() -> int:
         show_changelog()
         return 0
 
+    if getattr(args, "list_voices", False):
+        check_speech_engine()
+        say(f"{speech_engine_name()} voices (use the first column with --voice):")
+        for identifier, label in list_voices():
+            say(identifier if identifier == label else f"{identifier}  {label}")
+        return 0
+
     settings = _apply_cli_settings(load_settings(), args)
 
     if options.non_interactive:
@@ -343,7 +362,7 @@ def main() -> int:
         show_settings(settings, paths)
         return 0
 
-    check_tool("say")
+    check_speech_engine()
     check_tool("ffmpeg")
     check_tool("ffprobe")
 
