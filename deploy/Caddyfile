@@ -22,5 +22,8 @@
 
 	encode zstd gzip
 
-	reverse_proxy {$AUDIOBOOK_UPSTREAM:127.0.0.1:8000}
+	reverse_proxy {$AUDIOBOOK_UPSTREAM:127.0.0.1:8000} {
+		# audiobook-web on 127.0.0.1 only answers to its own address.
+		header_up Host {upstream_hostport}
+	}
 }

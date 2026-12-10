@@ -1,8 +1,8 @@
 """The user guides, shown as pages of the web interface.
 
-The Markdown files stay the only copy: the guides in ``audiobook_maker/docs``,
-the changelog, and the README, which is read from the package metadata once
-installed. Links between them are rewritten to point at the matching page, and
+The Markdown files stay the only copy: the guides in ``docs`` (installed as
+``audiobook_maker/docs``), the changelog, and the README, which is read from the
+package metadata once installed. Links between them are rewritten to point at the matching page, and
 links to other files in the repository go to the project's source on GitHub.
 """
 
@@ -28,10 +28,10 @@ class GuidePage(NamedTuple):
 
 
 PAGES = (
-    GuidePage("", "audiobook_maker/docs/web-interface.md", "Web interface guide"),
+    GuidePage("", "docs/web-interface.md", "Web interface guide"),
     GuidePage("app", "README.md", "Install and convert"),
-    GuidePage("command-line", "audiobook_maker/docs/command-line.md", "Command-line guide"),
-    GuidePage("migration", "audiobook_maker/docs/migration.md", "Switch from 1.x"),
+    GuidePage("command-line", "docs/command-line.md", "Command-line guide"),
+    GuidePage("migration", "docs/migration.md", "Switch from 1.x"),
     GuidePage("changelog", "CHANGELOG.md", "Changelog"),
 )
 _BY_SOURCE = {page.source: page for page in PAGES}
@@ -56,8 +56,14 @@ def _read_readme() -> str:
 def _read_source(source: str) -> str:
     if source == "README.md":
         return _read_readme()
-    name = "CHANGELOG.md" if source == "CHANGELOG.md" else source.split("/", 1)[1]
-    return package_files("audiobook_maker").joinpath(name).read_text(encoding="utf-8")
+    if source == "CHANGELOG.md":
+        return package_files("audiobook_maker").joinpath(source).read_text(encoding="utf-8")
+    # A guide in docs/: from the checkout, or from the installed package.
+    checkout = Path(__file__).resolve().parent.parent / source
+    if checkout.is_file():
+        return checkout.read_text(encoding="utf-8")
+    name = source.split("/", 1)[1]
+    return package_files("audiobook_maker.docs").joinpath(name).read_text(encoding="utf-8")
 
 
 def _rewrite_link(href: str, source: str) -> str:

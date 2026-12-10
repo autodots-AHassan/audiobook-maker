@@ -370,7 +370,7 @@ def test_guide_pages_show_the_repository_docs(server):
         ("app", "<h1 id=\"audiobook-maker\">Audiobook Maker</h1>"),
         ("command-line", "Command-line guide"),
         ("migration", "Switch from the Audiobook Maker 1.x installer"),
-        ("changelog", "2.1.0"),
+        ("changelog", "Unreleased"),
     ]:
         status, body, _ = request(f"{base}/guide/{slug}")
         assert status == 200 and heading in body.decode(), slug
@@ -392,3 +392,119 @@ def test_guide_markdown_cannot_inject_html():
     assert "<script>" not in page.body and "&lt;script&gt;" in page.body
     assert 'href="javascript' not in page.body
     assert 'href="#title"' in page.body
+
+
+def raw_request(base, path, method="GET", headers=None, body=None):
+    from http.client import HTTPConnection
+    from urllib.parse import urlsplit
+
+    url = urlsplit(base)
+    connection = HTTPConnection(url.hostname, url.port, timeout=10)
+    connection.putrequest(method, path, skip_host=True)
+    for name, value in {"Host": url.netloc, **(headers or {})}.items():
+        connection.putheader(name, value)
+    if body is not None:
+        connection.putheader("Content-Length", str(len(body)))
+    connection.endheaders(body)
+    response = connection.getresponse()
+    result = response.status, response.read()
+    connection.close()
+    return result
+
+
+@pytest.fixture
+def guarded_server(server):
+    base, manager, calls = server
+    httpd = ThreadingHTTPServer(
+        ("127.0.0.1", 0),
+        web.make_handler(manager, 1024, web.allowed_host_names("127.0.0.1", [])),
+    )
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}", manager, calls
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_server_on_this_computer_only_answers_to_its_own_names(guarded_server):
+    base, _manager, _calls = guarded_server
+    port = base.rsplit(":", 1)[1]
+    assert raw_request(base, "/api/config")[0] == 200
+    for host in (f"localhost:{port}", f"[::1]:{port}"):
+        assert raw_request(base, "/api/config", headers={"Host": host})[0] == 200
+    status, body = raw_request(base, "/api/config", headers={"Host": f"evil.example:{port}"})
+    assert status == 421 and b"does not answer" in body
+
+
+def test_other_websites_cannot_send_requests(guarded_server):
+    base, _manager, _calls = guarded_server
+    upload = "/api/books?filename=Book.txt"
+    for headers in (
+        {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors"},
+        {"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "cors"},
+        {"Origin": "https://evil.example"},
+        {"Origin": "null"},
+    ):
+        status, body = raw_request(base, upload, "POST", headers, b"Some text")
+        assert status == 403 and b"other websites" in body, headers
+    cross_fetch = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"}
+    assert raw_request(base, "/api/config", headers=cross_fetch)[0] == 403
+
+    # The page itself, and a shared link opened from another site, still work.
+    netloc = base.split("//")[1]
+    own = {"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Origin": base}
+    assert raw_request(base, upload, "POST", own, b"Some text")[0] == 201
+    assert raw_request(base, upload, "POST", {"Origin": f"http://{netloc}"}, b"Text")[0] == 201
+    link = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"}
+    assert raw_request(base, "/guide", headers=link)[0] == 200
+
+
+def test_allowed_host_names():
+    assert web.allowed_host_names("127.0.0.1", []) == web.LOOPBACK_HOSTS
+    assert web.allowed_host_names("0.0.0.0", []) is None
+    names = web.allowed_host_names("127.0.0.1", ["Books.Example.com:443"])
+    assert "books.example.com" in names and "localhost" in names
+    assert web.host_name("[::1]:8000") == "::1" and web.host_name("example.com") == "example.com"
+
+
+def test_saved_options_apply_after_the_command_line(tmp_path, monkeypatch, capsys):
+    from audiobook_maker import settings
+
+    monkeypatch.setattr(settings, "SETTINGS_PATH", tmp_path / "settings.json")
+    assert web.main(["--save"]) == 2
+    assert web.main(["--port", "9100", "--data-dir", str(tmp_path / "books"), "--save"]) == 0
+    assert web.main(["--allowed-host", "books.example.com", "--save"]) == 0
+    saved = json.loads((tmp_path / "web-settings.json").read_text(encoding="utf-8"))
+    assert saved == {
+        "port": 9100,
+        "data_dir": str(tmp_path / "books"),
+        "allowed_hosts": ["books.example.com"],
+    }
+    assert "Restart the web server" in capsys.readouterr().out
+
+    options = web.resolve_options(web.parse_args(["--port", "9200"]), web.load_saved_options())
+    assert options["port"] == 9200 and options["data_dir"] == tmp_path / "books"
+    assert options["host"] == "127.0.0.1" and options["max_queue"] == 10
+    assert web.web_settings_path() in settings.settings_files()
+
+    (tmp_path / "web-settings.json").write_text('{"port": "eighty"}', encoding="utf-8")
+    assert web.main([]) == 2
+    assert "port must be a whole number" in capsys.readouterr().err
+
+
+def test_default_data_folder_is_kept_between_runs(monkeypatch, tmp_path):
+    from audiobook_maker import system
+
+    monkeypatch.setattr(system, "IS_MACOS", False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    assert system.web_data_dir() == tmp_path / "audiobook-maker" / "web"
+    monkeypatch.setattr(system, "IS_MACOS", True)
+    assert system.web_data_dir().parts[-3:] == ("Application Support", "Audiobook Maker", "Web")
+
+
+def test_forget_settings_deletes_saved_web_options(tmp_path, monkeypatch):
+    from audiobook_maker import settings
+
+    monkeypatch.setattr(settings, "SETTINGS_PATH", tmp_path / "app" / "settings.json")
+    assert web.main(["--port", "9100", "--save"]) == 0
+    assert settings.forget_settings() == [tmp_path / "app" / "web-settings.json"]
+    assert not (tmp_path / "app").exists()

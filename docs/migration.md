@@ -26,4 +26,4 @@ the old command link.
    installation. Continue to use the same project folder.
 
 Homebrew manages updates, removal and reinstallations from this point on.
-See the [installation and update guide](../../README.md).
+See the [installation and update guide](../README.md).

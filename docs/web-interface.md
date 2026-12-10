@@ -65,10 +65,40 @@ run this command.
 
     audiobook-web --help
 
+Books are kept in a data folder until they expire. On a Mac it is
+`~/Library/Application Support/Audiobook Maker/Web`. On Linux it is
+`~/.local/share/audiobook-maker/web`.
+
+To keep a port or data folder, add `--save`. The options are saved beside the
+app's settings in `web-settings.json`, and used each time the web interface
+starts. Options you type still win.
+
+    audiobook-web --port 8100 --data-dir ~/Audiobooks/Web --save
+
+Restart the web interface after you save. `audiobook --forget-settings` also
+deletes the saved web options.
+
+To keep it running on a Mac, start it as a Homebrew service. It starts again
+when you log in.
+
+    brew services start audiobook-maker
+
+On Linux, copy `deploy/audiobook-web.service` into
+`~/.config/systemd/user` and start it.
+
+    systemctl --user enable --now audiobook-web
+
+The web interface refuses requests from other websites. It also refuses
+addresses other than this computer while it listens only here.
+
 To share it with other people, put it behind [Caddy] for a password and HTTPS.
-Use `deploy/Caddyfile`, or `deploy/compose.yaml` to run both with Docker. See
-the [installation guide] for Linux voices and the terminal app.
+Use `deploy/Caddyfile`, or `deploy/compose.yaml` to run both with Docker. If
+Caddy runs on another computer, tell the web interface its address.
+
+    audiobook-web --host 0.0.0.0 --allowed-host books.example.com --save
+
+See the [installation guide] for Linux voices and the terminal app.
 
 [Piper samples page]: https://rhasspy.github.io/piper-samples/
 [Caddy]: https://caddyserver.com/
-[installation guide]: ../../README.md
+[installation guide]: ../README.md

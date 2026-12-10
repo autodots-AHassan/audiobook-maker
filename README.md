@@ -96,6 +96,11 @@ Run `audiobook-web`, then open the address it prints in a browser. The
 [web interface guide] explains each step. The web interface also shows these
 guides under **Guide**.
 
+To keep it running, start it as a service. On a Mac run
+`brew services start audiobook-maker`. On Linux use
+`deploy/audiobook-web.service`. Save a port or data folder with
+`audiobook-web --save`.
+
 To share the web interface, put it behind [Caddy] for a password and HTTPS.
 Edit `deploy/example.env` as described in it and save it as `deploy/.env`.
 Then run both with Docker.
@@ -127,9 +132,9 @@ See the [command-line guide] for unattended conversion, or run `audiobook --help
 For release notes, see the [changelog]. Audiobook Maker uses the [MIT licence].
 
 [Homebrew installation instructions]: https://brew.sh/
-[migration steps]: audiobook_maker/docs/migration.md
-[command-line guide]: audiobook_maker/docs/command-line.md
-[web interface guide]: audiobook_maker/docs/web-interface.md
+[migration steps]: docs/migration.md
+[command-line guide]: docs/command-line.md
+[web interface guide]: docs/web-interface.md
 [Piper samples page]: https://rhasspy.github.io/piper-samples/
 [Caddy]: https://caddyserver.com/
 [changelog]: CHANGELOG.md

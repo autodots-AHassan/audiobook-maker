@@ -55,7 +55,8 @@ from .common import (
 )
 from .guide import render_page
 from .pipeline import ConversionOutcome, analyse_source, process_source
-from .system import check_speech_engine, list_voices, speech_engine_name
+from .settings import web_settings_path
+from .system import check_speech_engine, list_voices, speech_engine_name, web_data_dir
 
 BITRATES = (128, 192, 256, 320)
 OUTPUT_FORMATS = ("mp3", "m4b", "both")
@@ -76,6 +77,27 @@ UNSTARTED_SECONDS = 3600
 DISK_RESERVE_BYTES = 512 * 1024 * 1024
 UPLOAD_CHUNK = 1024 * 1024
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+
+
+def host_name(header: str) -> str:
+    """The host name from a Host header or URL authority, without the port."""
+    value = header.strip().lower()
+    if value.startswith("["):
+        return value[1 : value.find("]")] if "]" in value else value
+    return value.rsplit(":", 1)[0] if value.count(":") == 1 else value
+
+
+def allowed_host_names(bind_host: str, extra: list[str]) -> Optional[set[str]]:
+    """Host names the server answers to, or None to answer to any.
+
+    A server on this computer only answers to its own names, so a web page
+    cannot reach it through a domain that points at 127.0.0.1 (DNS rebinding).
+    """
+    if extra:
+        return LOOPBACK_HOSTS | {host_name(name) for name in extra}
+    if host_name(bind_host) in LOOPBACK_HOSTS:
+        return set(LOOPBACK_HOSTS)
+    return None
 
 STATIC_FILES = {
     "app.css": "text/css; charset=utf-8",
@@ -627,7 +649,9 @@ class JobManager:
         }
 
 
-def make_handler(manager: JobManager, max_upload_bytes: int):
+def make_handler(
+    manager: JobManager, max_upload_bytes: int, allowed_hosts: Optional[set[str]] = None
+):
     class Handler(BaseHTTPRequestHandler):
         server_version = f"AudiobookMaker/{VERSION}"
         protocol_version = "HTTP/1.1"
@@ -695,10 +719,39 @@ def make_handler(manager: JobManager, max_upload_bytes: int):
 
         # ----- routes ------------------------------------------------
 
+        def _request_allowed(self) -> bool:
+            """Refuse unknown host names and requests made by other websites."""
+            host = host_name(self.headers.get("Host", ""))
+            if allowed_hosts is not None and host not in allowed_hosts:
+                self.close_connection = True
+                self._error(
+                    HTTPStatus.MISDIRECTED_REQUEST, "This server does not answer to that address."
+                )
+                return False
+            # Following a link from elsewhere is fine; scripts and forms are not.
+            if self.command in ("GET", "HEAD") and self.headers.get("Sec-Fetch-Mode") == "navigate":
+                return True
+            site = self.headers.get("Sec-Fetch-Site")
+            if site is not None:
+                foreign = site in ("cross-site", "same-site")
+            else:
+                origin = self.headers.get("Origin")
+                own = {self.headers.get("Host", ""), self.headers.get("X-Forwarded-Host", "")}
+                foreign = origin is not None and (
+                    origin == "null" or urlparse(origin).netloc not in own - {""}
+                )
+            if foreign:
+                self.close_connection = True
+                self._error(HTTPStatus.FORBIDDEN, "Requests from other websites are not allowed.")
+                return False
+            return True
+
         def do_HEAD(self) -> None:
             self.do_GET()
 
         def do_GET(self) -> None:
+            if not self._request_allowed():
+                return
             url = urlparse(self.path)
             path = url.path
             if path in ("/", "/index.html"):
@@ -770,6 +823,8 @@ def make_handler(manager: JobManager, max_upload_bytes: int):
                 shutil.copyfileobj(handle, self.wfile, 1024 * 1024)
 
         def do_POST(self) -> None:
+            if not self._request_allowed():
+                return
             url = urlparse(self.path)
             parts = url.path.strip("/").split("/")
             if url.path == "/api/books":
@@ -831,51 +886,138 @@ def make_handler(manager: JobManager, max_upload_bytes: int):
     return Handler
 
 
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
+
+
+def _non_negative(value: str) -> float:
+    number = float(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return number
+
+
+# name: (type, default, help). Every option can be saved with --save.
+OPTIONS = {
+    "host": (
+        str,
+        "127.0.0.1",
+        "Address to listen on (default 127.0.0.1, this computer only). "
+        "Use 0.0.0.0 to accept visitors from other computers.",
+    ),
+    "port": (None, 8000, "Port to listen on (default 8000; 0 picks a free one)."),
+    "data_dir": (
+        Path,
+        None,
+        "Folder for uploads and finished audiobooks (default: a Web folder beside the "
+        "Audiobook Maker settings).",
+    ),
+    "max_upload_mb": (_positive_int, 100, "Largest accepted upload in MB (default 100)."),
+    "keep_hours": (
+        _non_negative,
+        24,
+        "Delete finished audiobooks this many hours after their last activity (default 24).",
+    ),
+    "max_workers": (
+        _positive_int,
+        None,
+        "Most tracks one conversion may process at once (default: number of CPU cores).",
+    ),
+    "max_storage_gb": (
+        _non_negative,
+        10,
+        "Most disk space for uploads and audiobooks, in GB (default 10; 0 for no limit).",
+    ),
+    "max_queue": (
+        _positive_int,
+        10,
+        "Most books being read, waiting or converting at once (default 10).",
+    ),
+    "allowed_hosts": (
+        str,
+        [],
+        "Also answer to this host name, such as books.example.com. Repeat for more names.",
+    ),
+}
+
+
+class OptionsError(ValueError):
+    """A saved web setting is not valid."""
+
+
 def parse_args(argv=None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=f"Audiobook Maker {VERSION} web server.")
-    parser.add_argument(
-        "--host",
-        default="127.0.0.1",
-        help="Address to listen on. Use 0.0.0.0 to accept visitors from other computers.",
+    parser = argparse.ArgumentParser(
+        description=f"Audiobook Maker {VERSION} web server.",
+        epilog=f"Options given here override saved ones. Saved options: {web_settings_path()}",
     )
+    for name, (kind, _default, text) in OPTIONS.items():
+        flag = "--allowed-host" if name == "allowed_hosts" else "--" + name.replace("_", "-")
+        extra = {"action": "append"} if name == "allowed_hosts" else {}
+        parser.add_argument(
+            flag, dest=name, type=_port if name == "port" else kind, help=text, **extra
+        )
     parser.add_argument(
-        "--port",
-        type=_port,
-        default=8000,
-        help="Port to listen on (default 8000; 0 picks a free one).",
-    )
-    parser.add_argument(
-        "--data-dir",
-        type=Path,
-        help="Folder for uploads and finished audiobooks (default: a temporary folder).",
-    )
-    parser.add_argument(
-        "--max-upload-mb", type=int, default=100, help="Largest accepted upload in MB."
-    )
-    parser.add_argument(
-        "--keep-hours",
-        type=float,
-        default=24,
-        help="Delete books and audiobooks this many hours after their last activity.",
-    )
-    parser.add_argument(
-        "--max-workers",
-        type=int,
-        help="Most tracks one conversion may process at once (default: number of CPU cores).",
-    )
-    parser.add_argument(
-        "--max-storage-gb",
-        type=float,
-        default=10,
-        help="Most disk space for uploads and audiobooks, in GB (default 10; 0 for no limit).",
-    )
-    parser.add_argument(
-        "--max-queue",
-        type=int,
-        default=10,
-        help="Most books being read, waiting or converting at once (default 10).",
+        "--save",
+        action="store_true",
+        help="Save the options given with --save for future starts, then exit. "
+        "Restart the server or service to use them.",
     )
     return parser.parse_args(argv)
+
+
+def load_saved_options() -> dict:
+    """Options saved with --save, checked the same way as on the command line."""
+    path = web_settings_path()
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        raise OptionsError(f"Could not read {path}. {error}") from error
+    if not isinstance(saved, dict):
+        raise OptionsError(f"{path} must hold a JSON object.")
+    options = {}
+    for name, value in saved.items():
+        if name not in OPTIONS:
+            raise OptionsError(f"{path}: {name} is not a web setting.")
+        kind = _port if name == "port" else OPTIONS[name][0]
+        try:
+            if name == "allowed_hosts":
+                if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                    raise ValueError("must be a list of host names")
+                options[name] = value
+            else:
+                options[name] = kind(str(value))
+        except (argparse.ArgumentTypeError, TypeError, ValueError) as error:
+            raise OptionsError(f"{path}: {name} {error}.") from error
+    return options
+
+
+def resolve_options(args: argparse.Namespace, saved: dict) -> dict:
+    """Command line first, then saved options, then defaults."""
+    resolved = {}
+    for name, (_kind, default, _text) in OPTIONS.items():
+        given = getattr(args, name)
+        resolved[name] = given if given is not None else saved.get(name, default)
+    return resolved
+
+
+def save_options(args: argparse.Namespace, saved: dict) -> Path:
+    updates = {
+        name: str(value) if isinstance(value, Path) else value
+        for name in OPTIONS
+        if (value := getattr(args, name)) is not None
+    }
+    path = web_settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    merged = {**{k: str(v) if isinstance(v, Path) else v for k, v in saved.items()}, **updates}
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+    return path
 
 
 def _port(value: str) -> int:
@@ -890,16 +1032,27 @@ def _port(value: str) -> int:
 
 def main(argv=None) -> int:
     args = parse_args(argv)
+    try:
+        saved = load_saved_options()
+    except OptionsError as error:
+        print(f"{error} Fix or delete the file, then try again.", file=sys.stderr, flush=True)
+        return 2
+    if args.save:
+        if not any(getattr(args, name) is not None for name in OPTIONS):
+            print("Give the options to save, such as --port 8080 --save.", file=sys.stderr)
+            return 2
+        path = save_options(args, saved)
+        print(f"Saved web settings to {path}. Restart the web server to use them.", flush=True)
+        return 0
+    options = argparse.Namespace(**resolve_options(args, saved))
+
     for tool in ("ffmpeg", "ffprobe"):
         check_tool(tool)
     check_speech_engine()
 
-    data_dir = (
-        args.data_dir.expanduser()
-        if args.data_dir
-        else Path(tempfile.mkdtemp(prefix="audiobook_web_"))
-    )
+    data_dir = (options.data_dir or web_data_dir()).expanduser()
     data_dir.mkdir(parents=True, exist_ok=True)
+    args = options
 
     voices = [{"id": identifier, "name": label} for identifier, label in list_voices()]
     manager = JobManager(
@@ -912,7 +1065,12 @@ def main(argv=None) -> int:
     )
     try:
         server = ThreadingHTTPServer(
-            (args.host, args.port), make_handler(manager, args.max_upload_mb * 1024 * 1024)
+            (args.host, args.port),
+            make_handler(
+                manager,
+                args.max_upload_mb * 1024 * 1024,
+                allowed_host_names(args.host, args.allowed_hosts),
+            ),
         )
     except OSError as error:
         if error.errno == errno.EADDRINUSE:
@@ -931,7 +1089,8 @@ def main(argv=None) -> int:
     print(f"Data folder: {data_dir}", flush=True)
     if manager.removed_on_start:
         count = manager.removed_on_start
-        print(f"Removed {count} {'book' if count == 1 else 'books'} left from an earlier run.", flush=True)
+        books = "book" if count == 1 else "books"
+        print(f"Removed {count} {books} left from an earlier run.", flush=True)
     print(f"Open http://{shown_host}:{server.server_address[1]}/ in a browser.", flush=True)
     if args.host not in LOOPBACK_HOSTS:
         print(

@@ -4,7 +4,7 @@ All notable changes to Audiobook Maker are documented in this file.
 
 The project uses semantic versioning for public releases.
 
-## [2.1.0] - 2026-12-10
+## [Unreleased]
 
 - Run on Linux. Install with pipx, then download Piper voices with
   `audiobook --download-voice`. Without Piper, eSpeak NG reads the book.
@@ -13,7 +13,11 @@ The project uses semantic versioning for public releases.
   preview voices, follow progress, cancel and download the results. The
   guides are under **Guide** in the web interface.
 - Share the web interface behind Caddy for a password and HTTPS. The server
-  limits uploads, storage and its queue, and deletes old books.
+  limits uploads, storage and its queue, and deletes old books. It refuses
+  requests from other websites.
+- Keep the web interface running with `brew services start audiobook-maker`,
+  or the systemd unit in `deploy`. Save its port and data folder with
+  `audiobook-web --save`.
 - List installed voices with `audiobook --voices`. Delete saved settings with
   `audiobook --forget-settings`.
 - Finish M4B audiobooks when the project folder is on another drive.

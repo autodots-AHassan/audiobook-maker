@@ -1,0 +1,15 @@
+# Runs audiobook-web for one user on Linux. Install it with:
+#   mkdir -p ~/.config/systemd/user
+#   cp audiobook-web.service ~/.config/systemd/user/
+#   systemctl --user enable --now audiobook-web
+# Choose the port and data folder with audiobook-web --save, then restart it.
+[Unit]
+Description=Audiobook Maker web interface
+After=network.target
+
+[Service]
+ExecStart=%h/.local/bin/audiobook-web
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

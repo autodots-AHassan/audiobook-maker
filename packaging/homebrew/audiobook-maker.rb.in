@@ -76,11 +76,19 @@ class AudiobookMaker < Formula
     (bin/"audiobook-web").write_env_script libexec/"bin/audiobook-web", PATH: "#{tools}:$PATH"
   end
 
+  service do
+    run [opt_bin/"audiobook-web"]
+    keep_alive true
+    log_path var/"log/audiobook-web.log"
+    error_log_path var/"log/audiobook-web.log"
+  end
+
   test do
     ENV["HOME"] = testpath.to_s
     ENV["AUDIOBOOK_MAKER_SETTINGS_FILE"] = (testpath/"settings.json").to_s
     assert_equal "v#{version}", shell_output("#{bin}/audiobook --version").strip
     assert_match "--show-settings", shell_output("#{bin}/audiobook --help")
+    assert_match "--save", shell_output("#{bin}/audiobook-web --help")
     assert_match "Project folder", shell_output("#{bin}/audiobook --show-settings")
     system libexec/"bin/python", "-c", "import AppKit, bs4, docx, lxml.etree"
   end

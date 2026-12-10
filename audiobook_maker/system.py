@@ -118,6 +118,15 @@ def piper_voices_dir() -> Path:
     return base / "audiobook-maker" / "piper-voices"
 
 
+def web_data_dir() -> Path:
+    """Default folder for the web interface's uploads and finished audiobooks."""
+    if IS_MACOS:
+        return application_data_dir() / "Web"
+    data_home = os.environ.get("XDG_DATA_HOME", "").strip()
+    base = Path(data_home) if data_home else Path.home() / ".local" / "share"
+    return base / "audiobook-maker" / "web"
+
+
 def piper_model_path(voice: str) -> Path:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", voice) or voice.startswith("."):
         raise RuntimeError(f'"{voice}" is not a Piper voice name.')

@@ -49,7 +49,12 @@ audiobook-web = "audiobook_maker.web:main"
 
 [tool.setuptools]
 
-packages = ["audiobook_maker"]
+packages = ["audiobook_maker", "audiobook_maker.docs", "audiobook_maker.web_static"]
+
+[tool.setuptools.package-dir]
+
+# The user guides live in docs/ and install as audiobook_maker/docs.
+"audiobook_maker.docs" = "docs"
 
 [tool.setuptools.dynamic]
 
@@ -57,7 +62,9 @@ version = {attr = "audiobook_maker.__version__"}
 
 [tool.setuptools.package-data]
 
-audiobook_maker = ["CHANGELOG.md", "docs/*.md", "web_static/*"]
+audiobook_maker = ["CHANGELOG.md"]
+"audiobook_maker.web_static" = ["*.css", "*.html", "*.js"]
+"audiobook_maker.docs" = ["command-line.md", "migration.md", "web-interface.md"]
 
 
 [project.optional-dependencies]

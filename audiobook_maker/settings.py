@@ -283,9 +283,21 @@ def setting_description(key: str, settings: Settings) -> str:
     return str(value)
 
 
+WEB_SETTINGS_NAME = "web-settings.json"
+
+
+def web_settings_path() -> Path:
+    """Saved options for audiobook-web, beside the app's settings file."""
+    return SETTINGS_PATH.parent / WEB_SETTINGS_NAME
+
+
 def settings_files() -> list[Path]:
-    """The settings file and any preserved damaged copies of it."""
-    candidates = [SETTINGS_PATH, *SETTINGS_PATH.parent.glob(f"{SETTINGS_PATH.name}.corrupt-*")]
+    """The settings files and any preserved damaged copies of the main one."""
+    candidates = [
+        SETTINGS_PATH,
+        *SETTINGS_PATH.parent.glob(f"{SETTINGS_PATH.name}.corrupt-*"),
+        web_settings_path(),
+    ]
     return [path for path in candidates if path.is_file()]
 
 
