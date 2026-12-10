@@ -3,22 +3,29 @@ import pytest
 import audiobook_maker.audio as audio
 import audiobook_maker.m4b as m4b
 import audiobook_maker.pipeline as pipeline
+from audiobook_maker import common
 
 
 def test_audio_duration_failure_is_not_silently_zero(tmp_path, monkeypatch):
     source = tmp_path / "broken.mp3"
     source.write_bytes(b"not audio")
-    monkeypatch.setattr(audio, "MP3", None)
 
     class Result:
         returncode = 1
         stdout = ""
         stderr = "invalid data"
 
-    monkeypatch.setattr(audio.subprocess, "run", lambda *args, **kwargs: Result())
-
-    with pytest.raises(RuntimeError, match="invalid data"):
+    monkeypatch.setattr(common.subprocess, "run", lambda *args, **kwargs: Result())
+    with pytest.raises(RuntimeError, match="reading audio duration") as error:
         audio.get_audio_duration(source)
+    assert "invalid data" not in str(error.value)
+
+    token = common.DEBUG.set(True)
+    try:
+        with pytest.raises(RuntimeError, match="invalid data"):
+            audio.get_audio_duration(source)
+    finally:
+        common.DEBUG.reset(token)
 
 
 def test_m4b_failure_preserves_existing_output(tmp_path, monkeypatch):
@@ -133,7 +140,7 @@ def test_successful_mp3_publication_replaces_complete_audiobook(
 
     (staging / "new-two.mp3").write_bytes(b"new-two")
 
-    pipeline._publish_mp3_directory(staging, output)
+    pipeline._publish_outputs([(staging, output)])
 
     assert {path.name: path.read_bytes() for path in output.iterdir()} == {
         "new-one.mp3": b"new-one",
@@ -185,8 +192,35 @@ def test_mp3_publication_failure_restores_previous_audiobook(
         OSError,
         match="simulated publication failure",
     ):
-        pipeline._publish_mp3_directory(staging, output)
+        pipeline._publish_outputs([(staging, output)])
 
     assert (output / "old.mp3").read_bytes() == b"old"
 
     assert not (output / "new.mp3").exists()
+
+
+@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt])
+def test_second_output_failure_restores_both_existing_outputs(tmp_path, monkeypatch, error):
+    mp3 = tmp_path / "MP3"
+    mp3.mkdir()
+    (mp3 / "chapter.mp3").write_bytes(b"old chapter")
+    m4b_path = tmp_path / "Book.m4b"
+    m4b_path.write_bytes(b"old book")
+    staged_mp3 = tmp_path / "staged-mp3"
+    staged_mp3.mkdir()
+    (staged_mp3 / "chapter.mp3").write_bytes(b"new chapter")
+    staged_m4b = tmp_path / "staged.m4b"
+    staged_m4b.write_bytes(b"new book")
+    replace = pipeline.os.replace
+
+    def fail_second_output(source, destination):
+        if source == staged_m4b:
+            raise error("conversion interrupted")
+        return replace(source, destination)
+
+    monkeypatch.setattr(pipeline.os, "replace", fail_second_output)
+    with pytest.raises(error):
+        pipeline._publish_outputs([(staged_mp3, mp3), (staged_m4b, m4b_path)])
+    assert (mp3 / "chapter.mp3").read_bytes() == b"old chapter"
+    assert m4b_path.read_bytes() == b"old book"
+    assert not any(tmp_path.glob(".*.backup-*"))

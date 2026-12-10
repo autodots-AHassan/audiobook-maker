@@ -8,10 +8,9 @@ from .common import (
     LIKELY_REMOVE_RE,
     MAIN_HEADING_PATTERN,
     Section,
-    say,
 )
 from .extractors import epub_heading_is_weak
-from .settings import ask
+from .settings import GoBack, confirm
 from .text_utils import preview_text, word_count
 
 
@@ -486,54 +485,23 @@ def classify_front_section(section: Section) -> str:
     return "unknown"
 
 
-def review_front_matter(front_sections: list[Section]) -> list[Section]:
-
-    if not front_sections:
-        return []
-
-    kept = []
-
-    for index, section in enumerate(
-        front_sections,
-        start=1,
-    ):
-        while True:
-            assessment = classify_front_section(section)
-
-            say(f"Front matter section {index} of {len(front_sections)}.")
-
-            say(f"Heading: {section.heading or 'Opening Material'}.")
-
-            say(f"Assessment: {assessment}.")
-
-            say(f"Preview: {preview_text(section.text)}")
-
-            answer = (
-                ask("Type y to keep this section, n to remove it, or r to repeat.").strip().lower()
-            )
-
-            if answer in {
-                "y",
-                "yes",
-                "keep",
-            }:
-                kept.append(section)
-
-                break
-
-            if answer in {
-                "n",
-                "no",
-                "remove",
-            }:
-                break
-
-            if answer == "r":
-                continue
-
-            say("Please type y, n, or r.")
-
-    return kept
+def review_front_matter(front_sections: list[Section], decisions: list[bool]) -> None:
+    index = 0
+    while index < len(front_sections):
+        section = front_sections[index]
+        prompt = (
+            f"Opening section {index + 1} of {len(front_sections)}. "
+            f"{section.heading or 'Opening material'}. {preview_text(section.text)}"
+        )
+        try:
+            decisions[index] = confirm(prompt, default=decisions[index],
+                                       yes="Include this section", no="Leave this section out")
+        except GoBack:
+            if index == 0:
+                raise
+            index -= 1
+        else:
+            index += 1
 
 
 def split_book_text(text: str) -> tuple[list[Section], list[Section], str]:

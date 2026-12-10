@@ -4,13 +4,55 @@ All notable changes to Audiobook Maker are documented in this file.
 
 The project uses semantic versioning for public releases.
 
-## [Unreleased]
+## [2.0.1] - 2026-12-09
 
-### Added
+- Move through menus with the arrow keys, select with Return and go back with
+  Escape. Press r to repeat the selection or prompt. Search for a voice by
+  typing part of its name.
+- Get one short message when a reading speed is invalid and a confirmation
+  when you leave settings after making changes.
+- Edit and save preferences with `audiobook --settings`. Use
+  `audiobook --show-settings` to view them.
+- Choose a book before reviewing its details and starting conversion.
+- Read shorter progress messages, errors and reports. Use `--debug` for
+  technical details.
+- Repair a missing project folder without resetting other preferences.
+  Development and release tests use separate settings files.
 
-- `audiobook-web`, a browser front end: upload a book, pick voice, rate, bitrate, front matter, and output format, watch progress, and download the M4B, a ZIP of all files, and the report.
-- eSpeak NG speech on systems without the macOS `say` command, so the web server can run on Linux.
-- A Dockerfile for hosting the web server.
+## [2.0.0] - 2026-12-09
+
+- Install, upgrade and uninstall with Homebrew on Apple Silicon and Intel Macs.
+  Migration from the 1.x installer keeps project files and preferences.
+- Choose Quiet, Standard or Detailed output. Set prompt speech, progress speech,
+  completion speech, sound and macOS notifications independently.
+- Interactive choices save as you make them. Command-line overrides apply to one
+  run. Reset individual preferences or all preferences.
+- Use numbered menus with repeat, back and cancel options. Metadata fields accept
+  literal text, including characters used as menu shortcuts.
+- Read EPUB packages and write MP3 metadata without EbookLib or Mutagen.
+  Audiobook Maker 2.0.0 is available under the MIT licence.
+
+## [1.1.0] - 2026-07-27
+
+### Faster track conversion
+
+- Processes independent audiobook tracks concurrently, substantially reducing conversion time for books with multiple chapters.
+- Uses the available CPU cores by default without creating more workers than there are tracks.
+- Adds `--jobs N` to control the maximum number of concurrent tracks.
+- Supports `--jobs 1` for the previous serial conversion behaviour.
+- Starts longer tracks first while preserving the correct final chapter order.
+
+### Speech synthesis
+
+- Uses the native macOS speech API for concurrent speech-file generation.
+- Falls back to the built-in macOS `say` command when the native speech API or selected voice is unavailable.
+- Records the speech engine, MP3 encoding engine, and worker count in conversion reports.
+
+### Documentation and testing
+
+- Documents parallel conversion, native macOS speech synthesis, and the `--jobs` option.
+- Adds regression tests for concurrent processing, serial fallback, worker limits, chapter ordering, native voice lookup, and `say` fallback.
+- Expands the non-interactive end-to-end tests to cover worker selection.
 
 ## [1.0.0] - 2026-07-26
 

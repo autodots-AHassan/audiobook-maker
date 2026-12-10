@@ -2,11 +2,13 @@ import os
 import shutil
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import nullcontext
-from dataclasses import dataclass
+from contextvars import copy_context
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum, auto
 from pathlib import Path
+from threading import Event
+from time import monotonic
 from typing import Any, Optional
 
 from .audio import (
@@ -19,29 +21,28 @@ from .audio import (
 )
 from .chapters import (
     build_track_plan,
-    classify_front_section,
     clean_section_heading_title,
     clean_spoken_section_text,
     review_front_matter,
     split_book_text,
 )
 from .common import (
+    TRACK_CANCEL,
     VERSION,
     ConversionOptions,
     ProjectPaths,
     Settings,
-    report_progress,
     say,
 )
 from .extractors import extract_source_text
 from .files import unique_filename, write_report
 from .m4b import M4BChapter, create_m4b
-from .settings import ask, choose_author, choose_title, output_format_description
-from .system import narrator_label, speech_engine
+from .notifications import Speech
+from .settings import choose_author, choose_title, confirm, output_format_description
+from .terminal import GoBack, Selection, choose
 from .text_utils import (
     clean_heading_for_filename,
     pretty_title_from_filename,
-    preview_text,
     safe_filename,
     suggest_title_author,
     word_count,
@@ -80,38 +81,33 @@ def _write_cover_art_to_temp(
     return cover_path
 
 
-def _publish_mp3_directory(
-    staged_dir: Path,
-    output_dir: Path,
-) -> None:
-
-    output_dir.parent.mkdir(parents=True, exist_ok=True)
-
-    backup_dir = Path(
-        tempfile.mkdtemp(
-            prefix=f".{output_dir.name}.backup-",
-            dir=output_dir.parent,
-        )
-    )
-
-    backup_dir.rmdir()
-
-    had_existing_output = output_dir.exists()
-
-    if had_existing_output:
-        os.replace(output_dir, backup_dir)
-
+def _publish_outputs(outputs: list[tuple[Path, Path]]) -> None:
+    # A backup belongs beside its final destination, on the same filesystem.
+    # Keep it on disk if rollback itself fails.
+    backups: dict[Path, Path] = {}
+    committed: list[tuple[Path, Path]] = []
     try:
-        os.replace(staged_dir, output_dir)
-
-    except Exception:
-        if had_existing_output and backup_dir.exists():
-            os.replace(backup_dir, output_dir)
-
+        for staged, destination in outputs:
+            if destination.exists() or destination.is_symlink():
+                backup_root = Path(tempfile.mkdtemp(
+                    prefix=f".{destination.name}.backup-", dir=destination.parent
+                ))
+                backup = backup_root / destination.name
+                backups[destination] = backup
+                os.replace(destination, backup)
+            committed.append((staged, destination))
+            os.replace(staged, destination)
+    except BaseException:
+        for staged, destination in reversed(committed):
+            if not staged.exists():
+                os.replace(destination, staged)
+        for destination, backup in backups.items():
+            if backup.exists() or backup.is_symlink():
+                os.replace(backup, destination)
+            backup.parent.rmdir()
         raise
-
-    if backup_dir.exists():
-        shutil.rmtree(backup_dir)
+    for backup in backups.values():
+        shutil.rmtree(backup.parent, ignore_errors=True)
 
 
 def _output_directories(
@@ -205,18 +201,21 @@ def _analyse_extracted_book(
     words_total = word_count(text)
     warnings: list[str] = []
 
-    if len(text) < 500 or words_total < 100:
-        warnings.append(
-            "Extracted text is very short. This source may be scanned, empty, or badly extracted."
-        )
+    if not words_total:
+        message = "This book has no readable text. Try another copy."
+        if extracted.source_type == "PDF":
+            message = "This PDF has no readable text. Use a copy with selectable text."
+        raise ValueError(message)
+    if extracted.source_type == "PDF" and words_total < 100:
+        warnings.append("Only a little text was found. If pages are missing, use a PDF with selectable text.")
 
     front_sections, main_sections, main_start = split_book_text(text)
 
     if len(main_sections) == 1:
-        warnings.append("Only 1 main section found. Chapter detection may have failed.")
+        warnings.append("The main text will be read as one chapter.")
 
     if len(main_sections) > 150:
-        warnings.append("Very high section count. Chapter detection may be too aggressive.")
+        warnings.append("The book has many chapter breaks. Check the chapters in your finished audiobook.")
 
     guessed_title, guessed_author = suggest_title_author(source_path, text)
     suggested_title = extracted.metadata_title or guessed_title
@@ -235,87 +234,16 @@ def _analyse_extracted_book(
     )
 
 
-@dataclass(frozen=True)
-class FrontSectionSummary:
-    heading: str
-    assessment: str
-    words: int
-    preview: str
-
-
-@dataclass(frozen=True)
-class BookAnalysis:
-    source_type: str
-    suggested_title: str
-    suggested_author: str
-    words_total: int
-    main_start: str
-    main_headings: list[str]
-    front_sections: list[FrontSectionSummary]
-    warnings: list[str]
-    details: list[str]
-    has_cover_art: bool
-
-
-def analyse_source(source_path: Path, settings: Settings, paths: ProjectPaths) -> BookAnalysis:
-    """Extract and analyse a book without converting it, for front-end review."""
-    (
-        extracted,
-        _safe_guess,
-        suggested_title,
-        suggested_author,
-        words_total,
-        warnings,
-        front_sections,
-        main_sections,
-        main_start,
-    ) = _analyse_extracted_book(source_path, settings, paths)
-
-    return BookAnalysis(
-        source_type=extracted.source_type,
-        suggested_title=suggested_title,
-        suggested_author=suggested_author,
-        words_total=words_total,
-        main_start=main_start,
-        main_headings=[section.heading for section in main_sections],
-        front_sections=[
-            FrontSectionSummary(
-                heading=section.heading or "Opening Material",
-                assessment=classify_front_section(section),
-                words=word_count(section.text),
-                preview=preview_text(section.text),
-            )
-            for section in front_sections
-        ],
-        warnings=warnings,
-        details=list(extracted.details),
-        has_cover_art=bool(extracted.cover_art),
-    )
-
-
 def _choose_book_identity(
     source_path: Path,
     suggested_title: str,
-    suggested_author: str,
+    suggested_author: Optional[str],
     run_authors: list[str],
     options: ConversionOptions,
 ) -> tuple[str, str]:
-    say("")
-    say(f"Processing: {source_path.name}")
-
     if options.non_interactive:
-        return (
-            options.title or suggested_title,
-            options.author or suggested_author,
-        )
-
-    title = choose_title(source_path, suggested_title)
-    author = choose_author(
-        source_path,
-        suggested_author,
-        run_authors,
-    )
-    return title, author
+        return options.title or suggested_title, options.author or suggested_author or "Unknown Author"
+    return suggested_title, suggested_author or "Unknown Author"
 
 
 def _prepare_book(
@@ -327,7 +255,7 @@ def _prepare_book(
 ) -> PreparedBook:
     (
         extracted,
-        safe_guess,
+        _safe_guess,
         suggested_title,
         suggested_author,
         words_total,
@@ -346,12 +274,6 @@ def _prepare_book(
     )
     book_title = safe_filename(title)
 
-    if book_title != safe_guess:
-        (paths.extracted_text_dir / f"{book_title}.txt").write_text(
-            extracted.text,
-            encoding="utf-8",
-        )
-
     return PreparedBook(
         source_path=source_path,
         extracted=extracted,
@@ -369,80 +291,61 @@ def _prepare_book(
 
 
 def _announce_book_analysis(book: PreparedBook, settings: Settings) -> None:
-    say(f"Source type: {book.source_type}")
-    say(f"Text extracted: {book.words_total} words.")
-    say(f"Main book starts at: {book.main_start}.")
-    say(f"Main sections found: {len(book.main_sections)}.")
-
-    if book.source_type == "EPUB":
-        for detail in book.extracted.details:
-            say(detail)
-
-    estimated = estimate_duration_seconds(book.words_total, settings.rate)
-    say(f"Estimated length: about {format_duration(estimated)}.")
-
+    if settings.verbosity == "detailed":
+        say(f"Found {book.words_total} words in {len(book.main_sections)} main sections.")
     for warning in book.warnings:
-        say(f"Warning: {warning}")
+        if settings.verbosity != "quiet" or book.source_type == "PDF":
+            say(warning)
 
 
 def _review_track_plan(
     book: PreparedBook,
     settings: Settings,
     options: ConversionOptions,
+    run_authors: Optional[list[str]] = None,
 ) -> Optional[TrackPlan]:
-    if options.non_interactive and options.front_matter_keep is not None:
-        wanted = set(options.front_matter_keep)
-        kept_front = [
-            section for index, section in enumerate(book.front_sections) if index in wanted
-        ]
-    elif options.non_interactive:
-        kept_front = book.front_sections if options.front_matter == "keep" else []
-    else:
-        kept_front = review_front_matter(book.front_sections)
-
-    tracks = build_track_plan(
-        book.title,
-        book.author,
-        kept_front,
-        book.main_sections,
-    )
-    kept_words = sum(word_count(section.text) for section in tracks)
-
-    say("")
-    say(f"Tracks to create/tag: {len(tracks)}.")
-    say(f"Words to speak: {kept_words}.")
-    say(
-        "Estimated spoken audio length: about "
-        f"{format_duration(estimate_duration_seconds(kept_words, settings.rate))}."
-    )
-
     if options.non_interactive:
-        return TrackPlan(
-            tracks=tracks,
-            kept_front=kept_front,
-            kept_words=kept_words,
-        )
+        kept = book.front_sections if options.front_matter == "keep" else []
+        tracks = build_track_plan(book.title, book.author, kept, book.main_sections)
+        return TrackPlan(tracks=tracks, kept_front=kept,
+                         kept_words=sum(word_count(section.text) for section in tracks))
 
+    authors = run_authors if run_authors is not None else []
+    decisions = [True] * len(book.front_sections)
+    menu = Selection("opening" if decisions else "create")
     while True:
-        choice = ask("Type yes to create audio, stop to cancel this book, or r.").lower()
-
-        if choice == "r":
-            say(f"Tracks to create/tag: {len(tracks)}.")
-            say(f"Words to speak: {kept_words}.")
+        choices = [
+            ("create", "Create audiobook"),
+            ("title", f"Title. {book.title}"),
+            ("author", f"Author. {book.author}"),
+        ]
+        if decisions:
+            choices.append(("opening", f"Opening sections. {sum(decisions)} of {len(decisions)} included"))
+        choices.append(("skip", "Skip this book"))
+        action = choose(f"{book.title}, by {book.author}", choices, state=menu)
+        try:
+            if action == "skip":
+                return None
+            if action == "title":
+                book.title = choose_title(book.source_path, book.title)
+                book.book_title = safe_filename(book.title)
+            elif action == "author":
+                book.author = choose_author(book.source_path, book.author, authors)
+            elif action == "opening":
+                review_front_matter(book.front_sections, decisions)
+            else:
+                kept = [section for section, keep in zip(book.front_sections, decisions) if keep]
+                tracks = build_track_plan(book.title, book.author, kept, book.main_sections)
+                words = sum(word_count(section.text) for section in tracks)
+                duration = format_duration(estimate_duration_seconds(words, settings.rate))
+                if confirm(f"Create about {duration} of audio? Press Control-C to stop once recording starts.", default=True,
+                           yes="Start conversion", no="Keep reviewing"):
+                    if book.author in authors:
+                        authors.remove(book.author)
+                    authors.insert(0, book.author)
+                    return TrackPlan(tracks=tracks, kept_front=kept, kept_words=words)
+        except GoBack:
             continue
-
-        if choice == "yes":
-            return TrackPlan(
-                tracks=tracks,
-                kept_front=kept_front,
-                kept_words=kept_words,
-            )
-
-        if choice == "stop":
-            say(f"Skipped: {book.title}")
-            return None
-
-        say("Please type yes, stop, or r.")
 
 
 def _prepare_output_plan(
@@ -483,38 +386,38 @@ def _initial_conversion_report(
     settings: Settings,
 ) -> list[str]:
     report = [
-        f"Report for: {book.title}",
-        f"Script version: {VERSION}",
-        f"Source file: {book.source_path}",
-        f"Source type: {book.source_type}",
+        f"Conversion report for {book.title}",
+        f"Audiobook Maker {VERSION}",
+        f"Original book: {book.source_path.name}",
+        f"Original format: {book.source_type}",
         f"Author: {book.author}",
-        f"Voice: {settings.voice}",
-        f"Rate: {settings.rate} words per minute",
+        f"Narration voice: {settings.voice}",
+        f"Reading speed: {settings.rate} words per minute",
         f"Output format: {output_format_description(output_plan.output_format)}",
-        f"MP3 bitrate setting: {settings.bitrate} kbps",
-        f"Total extracted words: {book.words_total}",
-        f"Words to speak: {track_plan.kept_words}",
+        f"MP3 quality: {settings.bitrate} kilobits per second",
+        f"Words in the book: {book.words_total}",
+        f"Words read aloud: {track_plan.kept_words}",
         (
-            "Estimated spoken length: "
+            "Estimated listening time: "
             f"{format_duration(estimate_duration_seconds(track_plan.kept_words, settings.rate))}"
         ),
         f"Started: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
         "",
-        f"Front matter found: {len(book.front_sections)}",
-        f"Front matter kept: {len(track_plan.kept_front)}",
-        f"Main sections found: {len(book.main_sections)}",
-        f"Tracks planned: {len(track_plan.tracks)}",
-        f"Cover art available: {'yes' if book.extracted.cover_art else 'no'}",
+        f"Opening sections found: {len(book.front_sections)}",
+        f"Opening sections included: {len(track_plan.kept_front)}",
+        f"Main sections: {len(book.main_sections)}",
+        f"Tracks: {len(track_plan.tracks)}",
+        f"Cover image: {'available' if book.extracted.cover_art else 'none found'}",
         "",
     ]
 
     if book.extracted.details:
-        report.append("Source extraction details:")
+        report.append("How the book was read")
         report.extend(f"- {detail}" for detail in book.extracted.details)
         report.append("")
 
     if book.warnings:
-        report.append("Warnings:")
+        report.append("Things to check")
         report.extend(f"- {warning}" for warning in book.warnings)
         report.append("")
 
@@ -606,20 +509,9 @@ def _convert_prepared_track(
     report_lines: list[str] = []
 
     if can_skip_existing:
-        say(
-            f"Skipping {track.display_number} of "
-            f"{str(total_tracks).zfill(3)}: "
-            f"{track.base_heading} — already exists."
-        )
         shutil.copy2(track.existing_mp3_file, track.mp3_file)
         report_lines.append(f"Skipped existing: {track.mp3_file.name}")
     else:
-        say(
-            f"Creating {track.display_number} of "
-            f"{str(total_tracks).zfill(3)}: "
-            f"{track.base_heading} — "
-            f"{track.word_total} words."
-        )
         create_audio_from_text(
             track.text_file,
             track.mp3_file,
@@ -645,13 +537,15 @@ def _convert_prepared_track(
 
     duration = get_audio_duration(track.mp3_file)
 
-    if track.existing_mp3_file is not None:
-        report_lines.append(f"Tagged: {track.mp3_file.name} — {format_duration(duration)}")
+    report_lines.append(f"{track.base_heading}: {format_duration(duration)}")
+    if settings.verbosity == "detailed":
+        say(f"{track.base_heading} is ready. {format_duration(duration)}.")
 
     return TrackConversionResult(
         chapter=M4BChapter(
             title=track.base_heading,
             audio_path=track.mp3_file,
+            duration_seconds=duration,
         ),
         duration=duration,
         report_lines=tuple(report_lines),
@@ -677,91 +571,110 @@ def _convert_tracks(
     jobs: Optional[int],
 ) -> list[TrackConversionResult]:
     worker_count = _conversion_worker_count(jobs, len(tracks))
-    worker_label = "worker" if worker_count == 1 else "workers"
-    say(f"Processing tracks with {worker_count} {worker_label}.")
-    prepare_speech_voice(settings.voice)
+    if settings.verbosity != "quiet":
+        say("Recording the chapters. Press Control-C to cancel.")
+    indexed_tracks = list(enumerate(tracks))
+    if worker_count > 1:
+        indexed_tracks.sort(key=lambda item: (-item[1].word_total, item[0]))
 
-    report_progress(0, len(tracks))
+    with Speech() as speech:
+        progress = TrackProgress(tracks, force, settings, speech)
+        with ThreadPoolExecutor(
+            max_workers=worker_count,
+            thread_name_prefix="audiobook-track",
+        ) as executor:
+            cancelled = Event()
+            futures = {}
+            results_by_index = {}
+            try:
+                # Keep the native speech bridge off the main thread where Python delivers Control-C.
+                executor.submit(prepare_speech_voice, settings.voice).result()
+                for index, track in indexed_tracks:
+                    context = copy_context()
+                    context.run(TRACK_CANCEL.set, cancelled)
+                    future = executor.submit(
+                        context.run, _convert_prepared_track, track,
+                        book=book, settings=settings, force=force, temp_dir=temp_dir,
+                        total_tracks=len(tracks),
+                    )
+                    futures[future] = index
+                for future in as_completed(futures):
+                    index = futures[future]
+                    results_by_index[index] = future.result()
+                    progress.completed(tracks[index])
+            except BaseException:
+                cancelled.set()
+                speech.stop()
+                for future in futures:
+                    future.cancel()
+                raise
 
-    if worker_count == 1:
-        serial_results = []
-        for track in tracks:
-            serial_results.append(
-                _convert_prepared_track(
-                    track,
-                    book=book,
-                    settings=settings,
-                    force=force,
-                    temp_dir=temp_dir,
-                    total_tracks=len(tracks),
-                )
+    return [results_by_index[index] for index in range(len(tracks))]
+
+
+class TrackProgress:
+    def __init__(self, tracks: list[PreparedTrack], force: bool, settings: Settings, speech: Speech):
+        self.settings = settings
+        self.speech = speech
+        self.weights = {
+            track.track_number: (
+                1 if not force and track.existing_mp3_file and track.existing_mp3_file.exists()
+                else max(1, track.word_total)
             )
-            report_progress(len(serial_results), len(tracks))
-        return serial_results
-
-    indexed_tracks = sorted(
-        enumerate(tracks),
-        key=lambda item: (-item[1].word_total, item[0]),
-    )
-
-    with ThreadPoolExecutor(
-        max_workers=worker_count,
-        thread_name_prefix="audiobook-track",
-    ) as executor:
-        futures = {
-            executor.submit(
-                _convert_prepared_track,
-                track,
-                book=book,
-                settings=settings,
-                force=force,
-                temp_dir=temp_dir,
-                total_tracks=len(tracks),
-            ): index
-            for index, track in indexed_tracks
+            for track in tracks
         }
-        results: dict[int, TrackConversionResult] = {}
-        try:
-            for future in as_completed(futures):
-                results[futures[future]] = future.result()
-                report_progress(len(results), len(tracks))
-        except BaseException:
-            for future in futures:
-                future.cancel()
-            raise
+        self.total = sum(self.weights.values())
+        self.finished = 0
+        self.count = 0
+        self.started = monotonic()
+        self.last_output = self.started
+        self.last_speech = self.started
+        self.last_percent = 0
 
-    return [results[index] for index in range(len(tracks))]
+    def completed(self, track: PreparedTrack) -> None:
+        self.finished += self.weights[track.track_number]
+        self.count += 1
+        percent = int(100 * self.finished / self.total)
+        now = monotonic()
+        elapsed = now - self.started
+        if percent < 100 and (percent < self.last_percent + 10 or now - self.last_output < 5):
+            return
+        self.last_output = now
+        self.last_percent = percent
+        message = f"{percent}% of chapter audio is ready. {format_duration(elapsed)} elapsed."
+        if percent < 100 and elapsed >= 10 and self.count >= 2:
+            remaining = elapsed * (self.total - self.finished) / self.finished
+            message += f" About {format_duration(remaining)} left to record."
+        if self.settings.verbosity != "quiet":
+            say(message)
+        if self.settings.spoken_progress and now - self.last_speech >= 30 and percent < 100:
+            self.speech.start(message)
+            self.last_speech = now
 
 
 def _create_m4b_output(
     *,
     book: PreparedBook,
-    output_plan: OutputPlan,
+    output_path: Path,
     settings: Settings,
     chapters: list[M4BChapter],
     temp_dir: Path,
     report: list[str],
 ) -> Any:
-    if output_plan.output_format not in {"m4b", "both"}:
-        return None
-
-    say("")
-    say("Creating chapterised M4B.")
+    if settings.verbosity != "quiet":
+        say("Putting the chapters together in one M4B.")
 
     cover_path = _write_cover_art_to_temp(
         book.extracted.cover_art,
         temp_dir,
     )
 
-    if output_plan.m4b_output_dir is None:
-        raise RuntimeError("M4B output directory was not prepared.")
-
     m4b_result = create_m4b(
         chapters=chapters,
-        output_path=output_plan.m4b_output_dir / f"{book.book_title}.m4b",
+        output_path=output_path,
         title=book.title,
         author=book.author,
-        narrator=narrator_label(settings.voice),
+        narrator=f"macOS {settings.voice}",
         cover_path=cover_path,
         bitrate_kbps=settings.bitrate,
         extra_metadata={
@@ -771,10 +684,10 @@ def _create_m4b_output(
     )
 
     report.append("")
-    report.append(f"M4B created: {m4b_result.output_path.name}")
+    report.append(f"Finished M4B: {m4b_result.output_path.name}")
     report.append(f"M4B chapters: {m4b_result.chapter_count}")
     report.append(f"M4B duration: {format_duration(m4b_result.duration_seconds)}")
-    report.append(f"M4B cover art embedded: {'yes' if m4b_result.has_cover_art else 'no'}")
+    report.append("The M4B includes a cover image." if m4b_result.has_cover_art else "The M4B has no cover image.")
 
     return m4b_result
 
@@ -792,21 +705,18 @@ def _run_conversion(
     actual_seconds = 0.0
     used_names: set[str] = set()
 
-    mp3_staging_context = (
-        tempfile.TemporaryDirectory(
-            prefix=f".{output_plan.mp3_output_dir.name}.staging-",
-            dir=output_plan.mp3_output_dir.parent,
-        )
-        if output_plan.mp3_output_dir is not None
-        else nullcontext(None)
-    )
-
     with (
         tempfile.TemporaryDirectory(prefix="audiobook_maker_") as temp,
-        mp3_staging_context as mp3_staging,
+        tempfile.TemporaryDirectory(
+            prefix=".audiobook-staging-", dir=output_plan.book_finished_dir.parent
+        ) as staging,
     ):
         temp_dir = Path(temp)
-        mp3_staging_dir = Path(mp3_staging) if mp3_staging is not None else None
+        staging_dir = Path(staging)
+        mp3_staging_dir = None
+        if output_plan.mp3_output_dir is not None:
+            mp3_staging_dir = staging_dir / "MP3"
+            mp3_staging_dir.mkdir()
         prepared_tracks = [
             _prepare_track(
                 index=index,
@@ -819,20 +729,10 @@ def _run_conversion(
             )
             for index in range(1, len(track_plan.tracks) + 1)
         ]
-        native_speech_api = prepare_speech_voice(settings.voice)
         worker_count = _conversion_worker_count(jobs, len(prepared_tracks))
-        report.append(
-            "Speech synthesis engine: "
-            + (
-                "espeak-ng command"
-                if speech_engine() == "espeak"
-                else "native macOS API"
-                if native_speech_api
-                else "say command"
-            )
-        )
-        report.append("MP3 encoding engine: FFmpeg command")
-        report.append(f"Track processing workers: {worker_count}")
+        if settings.verbosity == "detailed":
+            say(f"Voice: {settings.voice}. Reading at {settings.rate} words per minute.")
+        report.append(f"Chapters processed at once: {worker_count}")
         results = _convert_tracks(
             prepared_tracks,
             book=book,
@@ -847,23 +747,24 @@ def _run_conversion(
             actual_seconds += result.duration
             report.extend(result.report_lines)
 
-        m4b_result = _create_m4b_output(
-            book=book,
-            output_plan=output_plan,
-            settings=settings,
-            chapters=m4b_chapters,
-            temp_dir=temp_dir,
-            report=report,
-        )
-
-        if output_plan.mp3_output_dir is not None:
-            if mp3_staging_dir is None:
-                raise RuntimeError("MP3 staging directory was not prepared.")
-
-            _publish_mp3_directory(
-                mp3_staging_dir,
-                output_plan.mp3_output_dir,
+        outputs = []
+        if mp3_staging_dir is not None:
+            outputs.append((mp3_staging_dir, output_plan.mp3_output_dir))
+        m4b_result = None
+        if output_plan.m4b_output_dir is not None:
+            staged_m4b = staging_dir / f"{book.book_title}.m4b"
+            m4b_result = _create_m4b_output(
+                book=book,
+                output_path=staged_m4b,
+                settings=settings,
+                chapters=m4b_chapters,
+                temp_dir=temp_dir,
+                report=report,
             )
+            final_m4b = output_plan.m4b_output_dir / staged_m4b.name
+            outputs.append((staged_m4b, final_m4b))
+            m4b_result = replace(m4b_result, output_path=final_m4b)
+        _publish_outputs(outputs)
 
     return ConversionResult(
         actual_seconds=actual_seconds,
@@ -877,23 +778,19 @@ def _finish_conversion(
     output_plan: OutputPlan,
     result: ConversionResult,
     report: list[str],
+    settings: Settings,
 ) -> None:
     report.append("")
-    report.append(f"Actual audio length: {format_duration(result.actual_seconds)}")
+    report.append(f"Listening time: {format_duration(result.actual_seconds)}")
     report.append(f"Finished: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
 
     write_report(output_plan.report_path, report)
 
-    if output_plan.output_format in {"mp3", "both"}:
-        say("MP3 tagging complete.")
-
-    if result.m4b_result is not None:
-        say(f"M4B created: {result.m4b_result.output_path.name}.")
-        say(f"M4B chapters: {result.m4b_result.chapter_count}.")
-
-    say(f"Actual audio length: {format_duration(result.actual_seconds)}.")
-    say(f"Report saved: {output_plan.report_path.name}")
-    say(f"Done: {book.title}")
+    duration = format_duration(result.actual_seconds)
+    say(f"{book.title} is ready." if settings.verbosity == "quiet"
+        else f"{book.title} is ready. Listening time: {duration}.")
+    if settings.verbosity == "detailed":
+        say(f"See {output_plan.report_path.name} in Reports.")
 
 
 def process_source(
@@ -905,20 +802,17 @@ def process_source(
     options: Optional[ConversionOptions] = None,
 ) -> ConversionOutcome:
     options = options or ConversionOptions()
-    book = _prepare_book(
-        source_path,
-        settings,
-        run_authors,
-        paths,
-        options,
-    )
+    if settings.verbosity != "quiet":
+        say(f"Opening {source_path.name}.")
+    book = _prepare_book(source_path, settings, run_authors, paths, options)
     _announce_book_analysis(book, settings)
-
-    track_plan = _review_track_plan(book, settings, options)
-
+    track_plan = _review_track_plan(book, settings, options, run_authors)
     if track_plan is None:
         return ConversionOutcome.CANCELLED
 
+    initial_name = safe_filename(pretty_title_from_filename(source_path))
+    if book.book_title != initial_name:
+        (paths.extracted_text_dir / f"{book.book_title}.txt").write_text(book.text, encoding="utf-8")
     output_plan = _prepare_output_plan(book, settings, paths)
     report = _initial_conversion_report(
         book,
@@ -940,6 +834,7 @@ def process_source(
         output_plan=output_plan,
         result=result,
         report=report,
+        settings=settings,
     )
 
     return ConversionOutcome.COMPLETED

@@ -11,12 +11,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Mapping, Optional, Sequence
 
+from .common import DEBUG
+
 
 @dataclass(frozen=True)
 class M4BChapter:
     title: str
 
     audio_path: Path
+
+    duration_seconds: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -64,14 +68,14 @@ def _run(
         )
 
     except OSError as exc:
-        raise M4BError(f"{description} failed: {exc}") from exc
+        raise M4BError(f"{description} failed. Check that the audio files are available.") from exc
 
     if result.returncode != 0:
         details = result.stderr.strip() or result.stdout.strip()
 
         raise M4BError(
-            f"{description} failed with exit code {result.returncode}."
-            + (f"\n{details}" if details else "")
+            f"{description} failed."
+            + (f"\nExit status {result.returncode}: {details}" if DEBUG.get() else "")
         )
 
     return result
@@ -100,7 +104,7 @@ def _probe_json(path: Path) -> dict:
         return json.loads(result.stdout)
 
     except json.JSONDecodeError as exc:
-        raise M4BError(f"ffprobe returned invalid JSON for {path.name}.") from exc
+        raise M4BError(f"Could not check the finished audio for {path.name}.") from exc
 
 
 def get_audio_duration(path: Path) -> float:
@@ -108,7 +112,7 @@ def get_audio_duration(path: Path) -> float:
     path = Path(path)
 
     if not path.is_file():
-        raise M4BError(f"Audio file does not exist: {path}")
+        raise M4BError(f"Could not find the audio file {path.name}")
 
     ffprobe = _require_command("ffprobe")
 
@@ -204,7 +208,7 @@ def _write_concat_file(
         path = Path(chapter.audio_path)
 
         if not path.is_file():
-            raise M4BError(f"Chapter audio does not exist: {path}")
+            raise M4BError(f"Could not find audio for {path.name}")
 
         lines.append(f"file '{_escape_concat_path(path)}'")
 
@@ -378,10 +382,10 @@ def verify_m4b(
     output_path = Path(output_path)
 
     if not output_path.is_file():
-        raise M4BError(f"The M4B file was not created: {output_path}")
+        raise M4BError(f"The M4B file was not created: {output_path.name}")
 
     if output_path.stat().st_size <= 0:
-        raise M4BError(f"The M4B file is empty: {output_path}")
+        raise M4BError(f"The M4B file is empty: {output_path.name}")
 
     probe = _probe_json(output_path)
 
@@ -399,7 +403,7 @@ def verify_m4b(
     audio_streams = [stream for stream in streams if stream.get("codec_type") == "audio"]
 
     if not audio_streams:
-        raise M4BError("M4B verification failed: no audio stream was found.")
+        raise M4BError("The finished M4B contains no audio. Try converting the book again.")
 
     format_info = probe.get("format") or {}
 
@@ -487,16 +491,20 @@ def create_m4b(
             cover = candidate
 
         else:
-            raise M4BError(f"Cover image does not exist: {candidate}")
+            raise M4BError(f"Could not find the cover image {candidate.name}")
 
     for chapter in chapter_list:
         if not chapter.title.strip():
             raise M4BError("Every M4B chapter must have a title.")
 
         if not Path(chapter.audio_path).is_file():
-            raise M4BError(f"Chapter audio does not exist: {chapter.audio_path}")
+            raise M4BError(f"Chapter audio does not exist: {chapter.audio_path.name}")
 
-    durations = [get_audio_duration(Path(chapter.audio_path)) for chapter in chapter_list]
+    durations = [
+        chapter.duration_seconds if chapter.duration_seconds is not None
+        else get_audio_duration(Path(chapter.audio_path))
+        for chapter in chapter_list
+    ]
 
     metadata = _normalise_metadata(
         title=title,

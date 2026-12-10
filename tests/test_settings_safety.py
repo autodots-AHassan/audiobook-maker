@@ -102,3 +102,42 @@ def test_required_directories_stay_inside_selected_folder(tmp_path):
         directory == project_dir or project_dir in directory.parents
         for directory in paths.required_directories()
     )
+
+
+def test_configuration_display_does_not_move_corrupted_settings(tmp_path, monkeypatch, capsys):
+    from audiobook_maker.cli import main
+
+    path = tmp_path / "settings.json"
+    path.write_text("unreadable contents")
+    monkeypatch.setattr("sys.argv", ["audiobook", "--show-settings"])
+    assert main() == 1
+    assert path.read_text() == "unreadable contents"
+    assert not list(tmp_path.glob("settings.json.corrupt-*"))
+    assert "could not be read" in capsys.readouterr().err
+
+
+def test_invalid_settings_location_does_not_move_a_directory(tmp_path, monkeypatch):
+    path = tmp_path / "settings.json"
+    path.mkdir()
+    monkeypatch.setattr(settings_module, "SETTINGS_PATH", path)
+    with pytest.raises(RuntimeError, match="Could not open"):
+        settings_module.load_settings()
+    assert path.is_dir()
+
+
+def test_missing_folder_repair_keeps_other_preferences(tmp_path, monkeypatch):
+    path = tmp_path / "settings.json"
+    old = tmp_path / "missing"
+    new = tmp_path / "New project"
+    new.mkdir()
+    saved = settings_module.Settings(
+        project_dir=old, rate=280, output_format="both", original_action="keep"
+    )
+    settings_module.save_settings(saved)
+    monkeypatch.setattr(settings_module, "choose_project_dir", lambda: new)
+    settings_module.prepare_settings(saved)
+    assert not old.exists()
+    saved = settings_module.load_settings()
+    assert saved.project_dir == new and saved.rate == 280
+    assert saved.output_format == "both" and saved.original_action == "keep"
+    assert path.exists()

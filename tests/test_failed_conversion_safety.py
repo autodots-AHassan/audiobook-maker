@@ -41,7 +41,8 @@ def test_failed_conversion_does_not_handle_original(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cli, "save_settings", lambda value: None)
 
-    monkeypatch.setattr(cli, "confirm_settings", lambda value: value)
+    monkeypatch.setattr(cli, "choose", lambda title, choices, **_kwargs: choices[-1 if title == "Conversion needs attention" else 0][0])
+    monkeypatch.setattr(cli, "prepare_settings", lambda value: None)
 
     monkeypatch.setattr(cli, "check_tool", lambda name: None)
 
@@ -73,7 +74,6 @@ def test_failed_conversion_does_not_handle_original(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cli, "say", lambda *args: None)
 
-    monkeypatch.setattr(cli, "ID3", object())
 
     result = cli.main()
 
@@ -127,7 +127,8 @@ def test_cancelled_conversion_does_not_handle_original(
 
     monkeypatch.setattr(cli, "save_settings", lambda value: None)
 
-    monkeypatch.setattr(cli, "confirm_settings", lambda value: value)
+    monkeypatch.setattr(cli, "choose", lambda title, choices, **_kwargs: choices[-1 if title == "Conversion needs attention" else 0][0])
+    monkeypatch.setattr(cli, "prepare_settings", lambda value: None)
 
     monkeypatch.setattr(cli, "check_tool", lambda name: None)
 
@@ -157,7 +158,6 @@ def test_cancelled_conversion_does_not_handle_original(
 
     monkeypatch.setattr(cli, "say", messages.append)
 
-    monkeypatch.setattr(cli, "ID3", object())
 
     result = cli.main()
 
@@ -169,6 +169,6 @@ def test_cancelled_conversion_does_not_handle_original(
 
     assert handled == []
 
-    assert "Books completed: 0" in messages
+    assert "Skipped 1 book." in messages
 
-    assert "Books failed: 0" in messages
+    assert all("Could not convert" not in message for message in messages)

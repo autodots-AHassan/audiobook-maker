@@ -1,0 +1,117 @@
+name: Publish Homebrew formula
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audiobook-maker-homebrew
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'sitinox/audiobook-maker' && (github.event_name == 'workflow_dispatch' || !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      checksum: ${{ steps.release.outputs.checksum }}
+    steps:
+      - name: Check the latest stable release and its source archive
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName,isPrerelease,isDraft \
+            --jq 'select(.isPrerelease == false and .isDraft == false) | .tagName')
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The latest release must have a stable version tag."
+            exit 1
+          fi
+          if [[ -n "$EVENT_TAG" && "$tag" != "$EVENT_TAG" ]]; then
+            echo "A newer release is already available."
+            exit 0
+          fi
+          archive="audiobook_maker-${tag#v}.tar.gz"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$archive"
+          checksum=$(sha256sum "$archive" | cut -d ' ' -f 1)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
+
+  validate:
+    needs: release
+    if: needs.release.outputs.tag != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+          persist-credentials: false
+      - name: Install and test the candidate formula
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+          SOURCE_CHECKSUM: ${{ needs.release.outputs.checksum }}
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          archive="audiobook_maker-$version.tar.gz"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$archive"
+          echo "$SOURCE_CHECKSUM  $archive" | shasum -a 256 -c -
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$archive"
+          bash packaging/homebrew/test-formula.sh "$version" "$url" "$archive"
+
+  publish:
+    needs: [release, validate]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+          persist-credentials: false
+      - name: Publish the validated formula to the tap
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+          SOURCE_CHECKSUM: ${{ needs.release.outputs.checksum }}
+          TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          if [[ "$latest" != "$RELEASE_TAG" ]]; then
+            echo "A newer release is already available."
+            exit 0
+          fi
+          version="${RELEASE_TAG#v}"
+          archive="audiobook_maker-$version.tar.gz"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$archive"
+          echo "$SOURCE_CHECKSUM  $archive" | sha256sum -c -
+          keydir=$(mktemp -d)
+          trap 'rm -rf "$keydir"' EXIT
+          chmod 700 "$keydir"
+          umask 077
+          printf '%s\n' "$TAP_DEPLOY_KEY" > "$keydir/deploy_key"
+          gh api meta --jq '.ssh_keys[] | "github.com " + .' > "$keydir/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $keydir/deploy_key -o IdentitiesOnly=yes -o UserKnownHostsFile=$keydir/known_hosts"
+          git clone --branch main git@github.com:sitinox/homebrew-tap.git tap
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$archive"
+          python3 packaging/homebrew/render-formula.py "$version" "$url" "$archive" tap/Formula/audiobook-maker.rb
+          git -C tap add Formula/audiobook-maker.rb
+          if git -C tap diff --cached --quiet; then
+            echo "The tap already has the validated formula."
+            exit 0
+          fi
+          git -C tap -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Update Audiobook Maker to $RELEASE_TAG"
+          git -C tap push origin main

@@ -43,7 +43,7 @@ def test_main_non_interactive_never_prompts(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "parse_args", lambda: args)
     monkeypatch.setattr(cli, "load_settings", lambda: Settings())
     monkeypatch.setattr(cli, "save_settings", saved.append)
-    monkeypatch.setattr(cli, "confirm_settings", fail_prompt)
+    monkeypatch.setattr(cli, "choose", fail_prompt)
     monkeypatch.setattr(cli, "check_voice", fail_prompt)
     monkeypatch.setattr(cli, "choose_run_original_action", fail_prompt)
     monkeypatch.setattr(cli, "choose_book_original_action", fail_prompt)
@@ -51,7 +51,6 @@ def test_main_non_interactive_never_prompts(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "check_tool", lambda _name: None)
     monkeypatch.setattr(cli, "notify_run_complete", lambda *_args: None)
     monkeypatch.setattr(cli, "say", lambda *_args: None)
-    monkeypatch.setattr(cli, "ID3", object())
 
     def process_source(
         source_path,
@@ -120,4 +119,4 @@ def test_main_non_interactive_never_prompts(tmp_path, monkeypatch):
             project_dir / "Converted Originals",
         )
     ]
-    assert saved
+    assert saved == []
