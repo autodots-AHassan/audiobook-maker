@@ -1023,8 +1023,8 @@ OPTIONS = {
     "data_dir": (
         Path,
         None,
-        "Folder for uploads and finished audiobooks (default: a Web folder beside the "
-        "Audiobook Maker settings).",
+        "Folder for uploads and finished audiobooks (default: ~/Library/Application "
+        "Support/Audiobook Maker/Web on a Mac, ~/.local/share/audiobook-maker/web on Linux).",
     ),
     "max_upload_mb": (_positive_int, 100, "Largest accepted upload in MB (default 100)."),
     "keep_hours": (

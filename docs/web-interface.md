@@ -78,10 +78,16 @@ starts. Options you type still win.
 Restart the web interface after you save. `audiobook --forget-settings` also
 deletes the saved web options.
 
+If another server sends visitors here under its own name, add that name with
+`--allowed-host`. Caddy from `deploy` does not need it.
+
 To keep it running on a Mac, start it as a Homebrew service. It starts again
 when you log in.
 
     brew services start audiobook-maker
+
+Restart it with `brew services restart audiobook-maker`. Its messages are in
+`$(brew --prefix)/var/log/audiobook-web.log`.
 
 On Linux, copy `deploy/audiobook-web.service` into
 `~/.config/systemd/user` and start it.
@@ -91,6 +97,9 @@ On Linux, copy `deploy/audiobook-web.service` into
 It stops when you log out. To keep it running, run this command once.
 
     loginctl enable-linger
+
+Restart it with `systemctl --user restart audiobook-web`. Read its messages
+with `journalctl --user -u audiobook-web`.
 
 Books are kept when the web interface restarts. A book that was converting
 when it stopped has to be uploaded again.

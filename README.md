@@ -116,17 +116,23 @@ To update Audiobook Maker, run these two commands.
     brew upgrade sitinox/tap/audiobook-maker
 
 To remove Audiobook Maker, run this command. Your settings and project files
-stay on your Mac for a future reinstall.
+stay on your Mac for a future reinstall. If the web interface runs as a
+service, stop it first with `brew services stop audiobook-maker`.
 
     brew uninstall sitinox/tap/audiobook-maker
 
 On Linux, update with `pipx upgrade audiobook-maker` and remove with
-`pipx uninstall audiobook-maker`. Settings and project files stay.
+`pipx uninstall audiobook-maker`. Settings and project files stay. If the web
+interface runs as a service, stop it first with
+`systemctl --user disable --now audiobook-web`.
 
 To delete your saved settings as well, run this before uninstalling. Your books
 and audiobooks are never deleted.
 
     audiobook --forget-settings
+
+Books uploaded to the web interface stay in its data folder. The
+[web interface guide] says where it is. Delete that folder to remove them.
 
 See the [command-line guide] for unattended conversion, or run `audiobook --help`.
 For release notes, see the [changelog]. Audiobook Maker uses the [MIT licence].
