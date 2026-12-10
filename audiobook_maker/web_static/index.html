@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <!-- Applies a saved Light or Dark choice before first paint. -->
+  <script src="/static/theme.js"></script>
+  <title>Audiobook Maker</title>
+  <meta name="description" content="Turn a DRM-free PDF, TXT, DOCX, or EPUB book into a chaptered audiobook.">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="page-header">
+    <h1>Audiobook Maker</h1>
+    <p>Turn a DRM-free book into a chaptered MP3 or M4B audiobook.</p>
+  </header>
+
+  <main>
+    <!-- One polite and one assertive region for the whole page. -->
+    <div id="announcer" class="visually-hidden" role="status"></div>
+    <div id="alert" class="alert" role="alert"></div>
+
+    <section id="upload-step" class="step">
+      <h2 id="upload-heading" tabindex="-1">Choose a book</h2>
+      <form id="upload-form">
+        <p class="hint">Fields marked <span aria-hidden="true">*</span><span class="visually-hidden">with an asterisk</span> are required.</p>
+        <div id="drop-zone" class="drop-zone">
+          <label for="book">Book file <span aria-hidden="true">*</span></label>
+          <p class="hint" id="book-hint">PDF, TXT, DOCX, or EPUB. You can also drop a file onto this box.</p>
+          <input type="file" id="book" name="book" required
+                 accept=".pdf,.txt,.docx,.epub"
+                 aria-describedby="book-hint" aria-invalid="false"
+                 data-error="book-error">
+          <div id="book-error" class="error-msg">
+            <span role="img" aria-label="Error">❌</span>
+            <span id="book-error-text">Choose a PDF, TXT, DOCX, or EPUB file.</span>
+          </div>
+        </div>
+        <div class="actions">
+          <button type="submit" id="upload-button">Upload and analyse</button>
+        </div>
+      </form>
+      <div id="analysing" class="analysing" hidden>
+        <label for="analysis-progress">Reading the book</label>
+        <progress id="analysis-progress"></progress>
+      </div>
+    </section>
+
+    <form id="convert-form">
+      <section id="review-step" class="step" hidden>
+        <h2 id="review-heading" tabindex="-1">Review the book</h2>
+        <dl class="summary" id="summary"></dl>
+        <div id="warnings"></div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="title">Title</label>
+            <p class="hint" id="title-hint">Suggested from the book. Edit it if needed.</p>
+            <input type="text" id="title" name="title" maxlength="200" autocomplete="off"
+                   spellcheck="false" aria-describedby="title-hint">
+          </div>
+          <div class="field">
+            <label for="author">Author</label>
+            <p class="hint" id="author-hint">Suggested from the book. Edit it if needed.</p>
+            <input type="text" id="author" name="author" maxlength="200" autocomplete="off"
+                   spellcheck="false" aria-describedby="author-hint">
+          </div>
+        </div>
+
+        <fieldset id="front-matter" class="group">
+          <legend>Front matter to read aloud</legend>
+          <p class="hint" id="front-hint">Sections before the first chapter, such as the dedication or copyright page. Likely keepers are selected for you.</p>
+          <div id="front-list" class="check-list"></div>
+          <div class="inline-actions" id="front-actions">
+            <button type="button" class="secondary" id="front-all">Select all front matter</button>
+            <button type="button" class="secondary" id="front-none">Clear front matter</button>
+          </div>
+        </fieldset>
+
+        <details class="disclosure" id="chapters-details">
+          <summary id="chapters-summary">Detected chapters</summary>
+          <ol id="chapters-list"></ol>
+        </details>
+      </section>
+
+      <section id="settings-step" class="step">
+        <h2 id="settings-heading">Audio settings</h2>
+        <p class="hint">Your choices are remembered on this device.</p>
+
+        <div class="field">
+          <label for="voice">Voice</label>
+          <p class="hint" id="voice-hint"></p>
+          <div class="with-button">
+            <select id="voice" name="voice" aria-describedby="voice-hint"></select>
+            <button type="button" class="secondary" id="preview-button" aria-pressed="false">Play voice preview</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="rate">Speech rate</label>
+          <p class="hint" id="rate-hint">Words per minute.</p>
+          <div class="slider-row">
+            <input type="range" id="rate" name="rate" step="5" aria-describedby="rate-hint">
+            <output id="rate-value" for="rate"></output>
+          </div>
+        </div>
+
+        <fieldset class="group">
+          <legend>Output</legend>
+          <div class="choice"><input type="radio" id="output-both" name="output" value="both" checked><label for="output-both">M4B audiobook and MP3 chapters</label></div>
+          <div class="choice"><input type="radio" id="output-m4b" name="output" value="m4b"><label for="output-m4b">M4B audiobook only</label></div>
+          <div class="choice"><input type="radio" id="output-mp3" name="output" value="mp3"><label for="output-mp3">MP3 chapters only</label></div>
+        </fieldset>
+
+        <fieldset class="group">
+          <legend>Audio bitrate</legend>
+          <p class="hint">Used for both MP3 chapters and the M4B audiobook.</p>
+          <div class="choice"><input type="radio" id="bitrate-128" name="bitrate" value="128"><label for="bitrate-128">128 kbps, smaller files</label></div>
+          <div class="choice"><input type="radio" id="bitrate-192" name="bitrate" value="192" checked><label for="bitrate-192">192 kbps, recommended</label></div>
+          <div class="choice"><input type="radio" id="bitrate-256" name="bitrate" value="256"><label for="bitrate-256">256 kbps, higher quality</label></div>
+          <div class="choice"><input type="radio" id="bitrate-320" name="bitrate" value="320"><label for="bitrate-320">320 kbps, maximum quality</label></div>
+        </fieldset>
+
+        <details class="disclosure">
+          <summary>Advanced settings</summary>
+          <div class="field">
+            <label for="workers">Tracks processed at once</label>
+            <p class="hint" id="workers-hint"></p>
+            <input type="number" id="workers" name="workers" min="1" step="1" inputmode="numeric"
+                   aria-describedby="workers-hint" aria-invalid="false" data-error="workers-error">
+            <div id="workers-error" class="error-msg">
+              <span role="img" aria-label="Error">❌</span>
+              <span id="workers-error-text">Enter a whole number in the allowed range, or leave it empty.</span>
+            </div>
+          </div>
+
+          <fieldset class="group">
+            <legend>Colour theme</legend>
+            <div class="choice"><input type="radio" id="theme-system" name="theme" value="system" checked><label for="theme-system">Match the system</label></div>
+            <div class="choice"><input type="radio" id="theme-light" name="theme" value="light"><label for="theme-light">Light</label></div>
+            <div class="choice"><input type="radio" id="theme-dark" name="theme" value="dark"><label for="theme-dark">Dark</label></div>
+          </fieldset>
+        </details>
+
+        <div class="actions">
+          <button type="submit" id="start-button">Start conversion</button>
+        </div>
+      </section>
+    </form>
+
+    <section id="progress-step" class="step" hidden>
+      <h2 id="progress-heading" tabindex="-1">Conversion</h2>
+      <p><span id="job-name"></span> — <strong id="job-status"></strong></p>
+      <div class="progress-block">
+        <label for="job-progress">Conversion progress</label>
+        <progress id="job-progress"></progress>
+        <p class="hint" id="progress-text"></p>
+      </div>
+
+      <div id="downloads" hidden>
+        <h3>Downloads</h3>
+        <ul id="file-list" class="files"></ul>
+        <p class="hint" id="expiry"></p>
+      </div>
+
+      <h3 id="log-heading">Conversion log</h3>
+      <pre id="log" class="log" role="region" aria-labelledby="log-heading" tabindex="0"></pre>
+
+      <div class="actions">
+        <button type="button" class="secondary" id="restart-button">Convert another book</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="page-footer">
+    <p id="footer-text">Audiobook Maker</p>
+  </footer>
+</body>
+</html>

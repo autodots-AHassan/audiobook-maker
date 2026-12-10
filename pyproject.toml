@@ -58,7 +58,7 @@ version = {attr = "audiobook_maker.__version__"}
 
 [tool.setuptools.package-data]
 
-audiobook_maker = ["CHANGELOG.md"]
+audiobook_maker = ["CHANGELOG.md", "web_static/*"]
 
 
 [project.optional-dependencies]
