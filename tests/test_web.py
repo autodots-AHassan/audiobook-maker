@@ -354,3 +354,41 @@ def test_job_folders_from_an_earlier_run_are_removed(tmp_path):
     set_progress_listener(None)
     assert manager.removed_on_start == 1
     assert not old_job.exists() and keep.exists()
+
+
+def test_guide_pages_show_the_repository_docs(server):
+    base, _manager, _calls = server
+    status, body, headers = request(base + "/guide")
+    page = body.decode()
+    assert status == 200 and headers["Content-Type"].startswith("text/html")
+    assert "<title>Web interface guide · Audiobook Maker</title>" in page
+    assert '<h2 id="convert-a-book">Convert a book</h2>' in page
+    assert 'href="/guide/app"' in page  # ../../README.md becomes a guide page
+    assert "script-src 'self'" in headers["Content-Security-Policy"]
+
+    for slug, heading in [
+        ("app", "<h1 id=\"audiobook-maker\">Audiobook Maker</h1>"),
+        ("command-line", "Command-line guide"),
+        ("migration", "Switch from the Audiobook Maker 1.x installer"),
+        ("changelog", "2.1.0"),
+    ]:
+        status, body, _ = request(f"{base}/guide/{slug}")
+        assert status == 200 and heading in body.decode(), slug
+    readme = request(base + "/guide/app")[1].decode()
+    assert 'href="/guide/command-line"' in readme and 'href="/guide/migration"' in readme
+    assert 'href="https://github.com/sitinox/audiobook-maker/blob/main/LICENSE"' in readme
+    assert request(base + "/guide/releasing")[0] == 404
+    assert request(base + "/guide/../web.py")[0] == 404
+
+
+def test_guide_markdown_cannot_inject_html():
+    from audiobook_maker.guide import render_markdown
+
+    page = render_markdown(
+        "# Title\n\n<script>alert(1)</script>\n\n[bad](javascript:alert(1)) [ok](#title)\n",
+        "audiobook_maker/docs/web-interface.md",
+    )
+    assert page.title == "Title"
+    assert "<script>" not in page.body and "&lt;script&gt;" in page.body
+    assert 'href="javascript' not in page.body
+    assert 'href="#title"' in page.body

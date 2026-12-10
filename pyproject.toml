@@ -28,6 +28,8 @@ dependencies = [
 
     "beautifulsoup4>=4.12",
 
+    "markdown-it-py>=3.0",
+
     "pyobjc-framework-Cocoa>=10.3.2; platform_system == 'Darwin'",
 
     "python-docx>=1.1",
@@ -55,7 +57,7 @@ version = {attr = "audiobook_maker.__version__"}
 
 [tool.setuptools.package-data]
 
-audiobook_maker = ["CHANGELOG.md", "web_static/*"]
+audiobook_maker = ["CHANGELOG.md", "docs/*.md", "web_static/*"]
 
 
 [project.optional-dependencies]

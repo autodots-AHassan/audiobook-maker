@@ -6,15 +6,17 @@ The project uses semantic versioning for public releases.
 
 ## [2.1.0] - 2026-12-10
 
-- Run on Linux with eSpeak NG voices. The speech engine, settings folder,
-  notifications, completion sound and Bin are detected when the app starts.
-  Install on Linux with pipx. Set `AUDIOBOOK_MAKER_SPEECH_ENGINE` to choose an
-  engine yourself.
-- Convert books in a web browser with `audiobook-web`, including the opening
-  section review, voice preview and every conversion setting.
-- List installed voices with `audiobook --voices`.
-- Delete saved settings with `audiobook --forget-settings`. Uninstalling keeps
-  settings unless you run this first.
+- Run on Linux. Install with pipx, then download Piper voices with
+  `audiobook --download-voice`. Without Piper, eSpeak NG reads the book.
+  Settings, notifications, sounds and the Bin follow your desktop.
+- Convert books in a browser with `audiobook-web`. Review the opening sections,
+  preview voices, follow progress, cancel and download the results. The
+  guides are under **Guide** in the web interface.
+- Share the web interface behind Caddy for a password and HTTPS. The server
+  limits uploads, storage and its queue, and deletes old books.
+- List installed voices with `audiobook --voices`. Delete saved settings with
+  `audiobook --forget-settings`.
+- Finish M4B audiobooks when the project folder is on another drive.
 
 ## [2.0.1] - 2026-12-09
 

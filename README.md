@@ -1,10 +1,9 @@
 # Audiobook Maker
 
-Turn PDF, EPUB, DOCX and TXT books into audiobooks using the voices on your
-computer: macOS voices on a Mac, or eSpeak NG on Linux. Choose a single M4B with
-chapters, one MP3 per chapter, or both. Audiobook Maker runs in Terminal with
-keyboard navigation and optional spoken feedback, or in a web browser with
-`audiobook-web`.
+Turn PDF, EPUB, DOCX and TXT books into audiobooks using the voices on your Mac
+or Linux computer. Choose a single M4B with chapters, one MP3 per chapter, or
+both. Audiobook Maker runs in Terminal with keyboard navigation and optional
+spoken feedback, or in a web browser.
 
 ## Install
 
@@ -25,21 +24,24 @@ If you used the old Audiobook Maker installer, follow the [migration steps].
 
 ### Linux
 
-Install the tools Audiobook Maker uses, then install the app with pipx. On
-Debian or Ubuntu:
+1. Install the tools Audiobook Maker uses. On Debian or Ubuntu, run this
+   command. On Fedora and Arch, install the same tools with `dnf` or `pacman`.
 
-    sudo apt install pipx ffmpeg poppler-utils espeak-ng
-    pipx ensurepath
-    pipx install git+https://github.com/sitinox/audiobook-maker
+       sudo apt install pipx ffmpeg poppler-utils espeak-ng
 
-On Fedora use `sudo dnf install pipx ffmpeg poppler-utils espeak-ng`, and on
-Arch use `sudo pacman -S python-pipx ffmpeg poppler espeak-ng`. Run
-`audiobook --voices` to list the eSpeak NG voices. Completion sounds use
-`canberra-gtk-play`, `pw-play` or `paplay`, notifications use `notify-send`,
-and **Move to Bin** uses your desktop's Trash. Missing extras are skipped.
+2. Install Audiobook Maker with Piper voices.
 
-Audiobook Maker detects the speech engine when it starts. To choose one
-yourself, set `AUDIOBOOK_MAKER_SPEECH_ENGINE` to `macos` or `espeak`.
+       pipx ensurepath
+       pipx install "audiobook-maker[piper] @ git+https://github.com/sitinox/audiobook-maker"
+
+3. Download a voice. Listen to each voice on the [Piper samples page] first.
+
+       audiobook --download-voice en_US-lessac-medium
+
+Without Piper voices, Audiobook Maker uses eSpeak NG. Run `audiobook --voices`
+to list the installed voices. To choose the speech engine, set
+`AUDIOBOOK_MAKER_SPEECH_ENGINE` to `macos`, `piper` or `espeak`. Notifications,
+the completion sound and the Bin use your desktop's tools when available.
 
 ## Convert a book
 
@@ -90,20 +92,16 @@ If your saved project folder is missing, choose **Books and audio**, then
 
 ## Use the web interface
 
-Run `audiobook-web`, then open <http://127.0.0.1:8000> in a browser. Upload a
-book, review the title, author and opening sections, choose a voice, reading
-speed, audio format and bitrate, then download the M4B, the MP3 chapters as a
-ZIP and the report. Converted files are deleted after 24 hours.
+Run `audiobook-web`, then open the address it prints in a browser. The
+[web interface guide] explains each step. The web interface also shows these
+guides under **Guide**.
 
-    audiobook-web --host 127.0.0.1 --port 8000 --data-dir "$HOME/audiobook-web" \
-      --max-upload-mb 200 --keep-hours 24 --max-workers 4
+To share the web interface, put it behind [Caddy] for a password and HTTPS.
+Edit `deploy/example.env` as described in it and save it as `deploy/.env`.
+Then run both with Docker.
 
-The web interface has no sign-in. Keep the default `127.0.0.1` address, or put
-it behind a reverse proxy with authentication and HTTPS before you share it.
-The included `Dockerfile` runs it on Linux with eSpeak NG:
-
-    docker build -t audiobook-maker .
-    docker run -p 8000:8000 -v audiobook-data:/data audiobook-maker
+    cd deploy
+    docker compose up -d --build
 
 ## Update or uninstall
 
@@ -129,7 +127,10 @@ See the [command-line guide] for unattended conversion, or run `audiobook --help
 For release notes, see the [changelog]. Audiobook Maker uses the [MIT licence].
 
 [Homebrew installation instructions]: https://brew.sh/
-[migration steps]: docs/migration.md
-[command-line guide]: docs/command-line.md
+[migration steps]: audiobook_maker/docs/migration.md
+[command-line guide]: audiobook_maker/docs/command-line.md
+[web interface guide]: audiobook_maker/docs/web-interface.md
+[Piper samples page]: https://rhasspy.github.io/piper-samples/
+[Caddy]: https://caddyserver.com/
 [changelog]: CHANGELOG.md
 [MIT licence]: LICENSE

@@ -53,6 +53,7 @@ from .common import (
     set_progress_listener,
     set_say_listener,
 )
+from .guide import render_page
 from .pipeline import ConversionOutcome, analyse_source, process_source
 from .system import check_speech_engine, list_voices, speech_engine_name
 
@@ -702,6 +703,13 @@ def make_handler(manager: JobManager, max_upload_bytes: int):
             path = url.path
             if path in ("/", "/index.html"):
                 self._send(HTTPStatus.OK, _static("index.html"), "text/html; charset=utf-8")
+                return
+            if path == "/guide" or path.startswith("/guide/"):
+                page = render_page(path[len("/guide/"):].strip("/"), VERSION)
+                if page is None:
+                    self._error(HTTPStatus.NOT_FOUND, "There is no guide page at this address.")
+                else:
+                    self._send(HTTPStatus.OK, page, "text/html; charset=utf-8")
                 return
             if path.startswith("/static/") and path[8:] in STATIC_FILES:
                 name = path[8:]

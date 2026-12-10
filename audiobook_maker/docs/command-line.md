@@ -33,6 +33,11 @@ title and author, use `--title` and `--author`. A title override requires
 `--source`. The app uses **Unknown Author** if it cannot find an author during
 an unattended run.
 
+On Linux, download Piper voices by name. Run `audiobook --download-voice`
+without a name to list them.
+
+    audiobook --download-voice en_GB-alan-medium
+
 Use `--original keep` to leave the source in place, `archive` to move it to
 **Converted Originals**, or `trash` to move it to the Bin (the Trash on Linux) after a successful
 conversion. Use `keep` to convert a file in place. Choose `--output mp3`, `m4b` or `both`. Use `--force` to

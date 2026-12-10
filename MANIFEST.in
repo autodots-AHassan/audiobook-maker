@@ -8,6 +8,8 @@ include CHANGELOG.md
 
 include make_audiobooks.py
 
+recursive-include audiobook_maker/docs *.md
+
 recursive-include audiobook_maker/web_static *
 
 recursive-include tests *.py
@@ -15,4 +17,3 @@ recursive-include tests *.py
 global-exclude __pycache__
 
 global-exclude *.py[cod]
-

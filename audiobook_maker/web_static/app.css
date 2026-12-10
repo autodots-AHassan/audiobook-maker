@@ -470,3 +470,137 @@ progress {
     border-color: Mark;
   }
 }
+
+/* ----- site navigation and guide pages ----- */
+
+.site-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  margin-block-end: 1rem;
+}
+
+.site-nav a,
+.guide-nav a {
+  color: var(--accent);
+  font-weight: 600;
+  text-underline-offset: 0.2em;
+}
+
+.site-nav a[aria-current],
+.guide-nav a[aria-current] {
+  color: var(--text);
+  text-decoration-thickness: 0.15em;
+}
+
+.page-header-wide {
+  max-inline-size: 64rem;
+}
+
+.guide-layout {
+  max-inline-size: 64rem;
+  margin-inline: auto;
+  padding-inline: 1rem;
+  display: grid;
+  /* minmax(0, ...) lets long code lines scroll inside their box on small screens. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+}
+
+@media (min-width: 52rem) {
+  .guide-layout {
+    grid-template-columns: 14rem minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .guide-nav {
+    position: sticky;
+    inset-block-start: 1rem;
+  }
+}
+
+.guide-nav h2 {
+  font-size: 1rem;
+  margin-block-end: 0.5rem;
+}
+
+.guide-nav ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.guide-nav li {
+  margin-block-end: 0.5rem;
+}
+
+.doc {
+  background: var(--surface);
+  border: 1px solid var(--soft-border);
+  border-radius: 0.75rem;
+  padding: 1.25rem 1.5rem;
+  /* Fill the grid column instead of the centred width used by other pages. */
+  margin-inline: 0;
+  max-inline-size: none;
+  min-inline-size: 0;
+}
+
+.doc h1 {
+  margin-block-end: 1rem;
+}
+
+.doc h2 {
+  margin-block-start: 2rem;
+  scroll-margin-block-start: 1rem;
+}
+
+.doc a {
+  color: var(--accent);
+  text-underline-offset: 0.2em;
+}
+
+.doc code {
+  font-size: 0.95em;
+  background: var(--log-bg);
+  border-radius: 0.25rem;
+  padding: 0.05em 0.3em;
+  overflow-wrap: anywhere;
+}
+
+.doc pre {
+  background: var(--log-bg);
+  border: 1px solid var(--soft-border);
+  border-radius: 0.5rem;
+  padding: 0.75rem 1rem;
+  overflow-x: auto;
+}
+
+.doc pre code {
+  background: none;
+  padding: 0;
+  overflow-wrap: normal;
+}
+
+.doc table {
+  border-collapse: collapse;
+  display: block;
+  overflow-x: auto;
+}
+
+.doc th,
+.doc td {
+  border: 1px solid var(--soft-border);
+  padding: 0.35rem 0.6rem;
+  text-align: start;
+}
+
+.doc-source {
+  margin-block-start: 2rem;
+}
+
+@media (forced-colors: active) {
+  .doc,
+  .doc pre {
+    border-color: CanvasText;
+  }
+}
