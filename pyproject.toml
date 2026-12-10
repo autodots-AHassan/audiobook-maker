@@ -60,6 +60,14 @@ audiobook_maker = ["CHANGELOG.md", "web_static/*"]
 
 [project.optional-dependencies]
 
+# Piper neural voices for Linux. Piper is GPL-3.0-or-later and runs as a
+# separate process; voices are downloaded with audiobook --download-voice.
+piper = [
+
+    "piper-tts>=1.3",
+
+]
+
 dev = [
 
     "pytest>=8.0",

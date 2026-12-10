@@ -22,9 +22,12 @@ class Speech:
 
     def start(self, message: str) -> None:
         self.stop()
+        command = speak_command(message)
+        if command is None:
+            return
         try:
             self.process = subprocess.Popen(
-                speak_command(message),
+                command,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )

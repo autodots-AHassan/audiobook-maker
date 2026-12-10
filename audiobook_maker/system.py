@@ -1,17 +1,21 @@
 """Operating-system integration: data folders, voices, speech, Trash, sounds, notifications.
 
 Audiobook Maker runs on macOS, with macOS voices through the native speech
-API or ``say``, and on Linux, with eSpeak NG voices through ``espeak-ng``.
-Everything that differs between the two lives here, so the rest of the
-package stays platform neutral. This module imports nothing from the package.
+API or ``say``, and on Linux, with Piper neural voices when Piper is installed
+and eSpeak NG voices otherwise. Everything that differs between platforms
+lives here, so the rest of the package stays platform neutral. This module
+imports nothing from the package.
 """
 
+import importlib.util
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
@@ -22,6 +26,12 @@ MACOS_DEFAULT_VOICE = "Daniel (Enhanced)"
 ESPEAK_DEFAULT_VOICE = "en-us"
 MACOS_DEFAULT_RATE = 325
 ESPEAK_DEFAULT_RATE = 200
+# Piper has no words-per-minute setting. Its voices speak at roughly this rate,
+# so a chosen rate becomes a length scale relative to it.
+PIPER_NATURAL_RATE = 185
+PIPER_PREFERRED_VOICES = ("en_US-lessac-medium", "en_GB-alan-medium", "en_US-ryan-medium")
+PIPER_SUGGESTED_VOICE = "en_US-lessac-medium"
+ENGINES = ("macos", "piper", "espeak")
 
 FREEDESKTOP_SOUNDS = Path("/usr/share/sounds/freedesktop/stereo")
 
@@ -39,29 +49,125 @@ def application_data_dir() -> Path:
 
 
 def speech_engine() -> str:
-    """Return "macos" or "espeak".
+    """Return "macos", "piper" or "espeak".
 
-    macOS is used when the ``say`` command exists; otherwise eSpeak NG when
-    ``espeak-ng`` exists. Set AUDIOBOOK_MAKER_SPEECH_ENGINE to choose explicitly.
+    macOS is used when the ``say`` command exists. Otherwise Piper is used when
+    it is installed with at least one voice, and eSpeak NG when ``espeak-ng``
+    exists. Set AUDIOBOOK_MAKER_SPEECH_ENGINE to choose explicitly.
     """
     chosen = os.environ.get("AUDIOBOOK_MAKER_SPEECH_ENGINE", "").strip().lower()
-    if chosen in {"macos", "espeak"}:
+    if chosen in ENGINES:
         return chosen
-    if shutil.which("say") is None and shutil.which("espeak-ng") is not None:
+    if shutil.which("say") is not None:
+        return "macos"
+    if piper_installed() and get_piper_voices():
+        return "piper"
+    if shutil.which("espeak-ng") is not None:
         return "espeak"
     return "macos"
 
 
 def speech_engine_name() -> str:
-    return "eSpeak NG" if speech_engine() == "espeak" else "macOS"
+    return {"espeak": "eSpeak NG", "piper": "Piper"}.get(speech_engine(), "macOS")
 
 
 def default_voice() -> str:
-    return ESPEAK_DEFAULT_VOICE if speech_engine() == "espeak" else MACOS_DEFAULT_VOICE
+    engine = speech_engine()
+    if engine == "piper":
+        voices = [identifier for identifier, _label in get_piper_voices()]
+        for wanted in PIPER_PREFERRED_VOICES:
+            if wanted in voices:
+                return wanted
+        return voices[0] if voices else PIPER_SUGGESTED_VOICE
+    return ESPEAK_DEFAULT_VOICE if engine == "espeak" else MACOS_DEFAULT_VOICE
 
 
 def default_rate() -> int:
-    return ESPEAK_DEFAULT_RATE if speech_engine() == "espeak" else MACOS_DEFAULT_RATE
+    return {"espeak": ESPEAK_DEFAULT_RATE, "piper": PIPER_NATURAL_RATE}.get(
+        speech_engine(), MACOS_DEFAULT_RATE
+    )
+
+
+# ----- Piper ----------------------------------------------------------------
+
+
+@lru_cache(maxsize=None)
+def piper_installed() -> bool:
+    """True when the piper-tts package is importable by this Python."""
+    try:
+        return importlib.util.find_spec("piper") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def piper_command() -> list[str]:
+    # Run Piper as its own process with this Python, so it works inside a
+    # pipx or virtual environment without being on PATH.
+    return [sys.executable, "-m", "piper"]
+
+
+def piper_voices_dir() -> Path:
+    """Folder for downloaded Piper voices. AUDIOBOOK_MAKER_PIPER_VOICES overrides it."""
+    chosen = os.environ.get("AUDIOBOOK_MAKER_PIPER_VOICES", "").strip()
+    if chosen:
+        return Path(chosen).expanduser()
+    if IS_MACOS:
+        return application_data_dir() / "Piper Voices"
+    data_home = os.environ.get("XDG_DATA_HOME", "").strip()
+    base = Path(data_home) if data_home else Path.home() / ".local" / "share"
+    return base / "audiobook-maker" / "piper-voices"
+
+
+def piper_model_path(voice: str) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", voice) or voice.startswith("."):
+        raise RuntimeError(f'"{voice}" is not a Piper voice name.')
+    return piper_voices_dir() / f"{voice}.onnx"
+
+
+def piper_length_scale(rate: int) -> float:
+    """Piper length scale for a words-per-minute rate (larger is slower)."""
+    return PIPER_NATURAL_RATE / max(int(rate), 1)
+
+
+def get_piper_voices() -> list[tuple[str, str]]:
+    """Return (identifier, display name) for each downloaded Piper voice."""
+    folder = piper_voices_dir()
+    if not folder.is_dir():
+        return []
+    voices: list[tuple[str, str]] = []
+    for model in sorted(folder.glob("*.onnx")):
+        config = model.with_name(f"{model.name}.json")
+        if not config.is_file():
+            continue
+        try:
+            data = json.loads(config.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        language = data.get("language") or {}
+        name = str(data.get("dataset") or model.stem).replace("_", " ").title()
+        where = ", ".join(
+            part
+            for part in (language.get("name_english"), language.get("country_english"))
+            if part
+        )
+        quality = (data.get("audio") or {}).get("quality")
+        label = name + (f" ({where})" if where else "")
+        if quality:
+            label += f", {quality} quality"
+        voices.append((model.stem, label))
+    return voices
+
+
+def piper_download_command(voices: list[str]) -> list[str]:
+    """Command that downloads Piper voices, or lists them all when ``voices`` is empty."""
+    return [
+        sys.executable,
+        "-m",
+        "piper.download_voices",
+        "--data-dir",
+        str(piper_voices_dir()),
+        *voices,
+    ]
 
 
 def narrator_label(voice: str) -> str:
@@ -69,7 +175,17 @@ def narrator_label(voice: str) -> str:
 
 
 def check_speech_engine() -> None:
-    if speech_engine() == "espeak":
+    engine = speech_engine()
+    if engine == "piper":
+        if not piper_installed():
+            raise RuntimeError(f"The Piper voice engine is missing. {install_hint('piper')}")
+        if not get_piper_voices():
+            raise RuntimeError(
+                "No Piper voices are installed. Download one with: "
+                f"audiobook --download-voice {PIPER_SUGGESTED_VOICE}"
+            )
+        return
+    if engine == "espeak":
         if shutil.which("espeak-ng") is None:
             raise RuntimeError(
                 f"The eSpeak NG voice engine is missing. {install_hint('espeak-ng')}"
@@ -125,7 +241,11 @@ def get_macos_voices() -> list[str]:
 
 def list_voices() -> list[tuple[str, str]]:
     """Return (identifier, display name) for every installed voice, best default first."""
-    if speech_engine() == "espeak":
+    engine = speech_engine()
+    if engine == "piper":
+        voices = [(ident, f"{name} ({ident})") for ident, name in get_piper_voices()]
+        preferred = PIPER_PREFERRED_VOICES
+    elif engine == "espeak":
         voices = [(ident, f"{name} ({ident})") for ident, name in get_espeak_voices()]
         preferred = (ESPEAK_DEFAULT_VOICE, "en-gb", "en")
     else:
@@ -143,9 +263,20 @@ def list_voices() -> list[tuple[str, str]]:
     return voices
 
 
-def speak_command(message: str, voice: Optional[str] = None) -> list[str]:
-    """Command that speaks a short message aloud with the system voice engine."""
-    if speech_engine() == "espeak":
+def speak_command(message: str, voice: Optional[str] = None) -> Optional[list[str]]:
+    """Command that speaks a short message aloud, or None when nothing can.
+
+    Spoken prompts need to start instantly, so with Piper they use eSpeak NG
+    or Speech Dispatcher when either is installed.
+    """
+    engine = speech_engine()
+    if engine == "piper":
+        if shutil.which("espeak-ng"):
+            return ["espeak-ng", "--", message]
+        if shutil.which("spd-say"):
+            return ["spd-say", "--wait", "--", message]
+        return None
+    if engine == "espeak":
         return ["espeak-ng", *(["-v", voice] if voice else []), "--", message]
     return ["/usr/bin/say", *(["-v", voice] if voice else []), "--", message]
 
@@ -170,6 +301,11 @@ _LINUX_MANAGERS = (
 
 def install_hint(tool_name: str) -> str:
     """One sentence telling the user how to install a missing tool."""
+    if tool_name == "piper":
+        return (
+            "Install it into Audiobook Maker's environment with: "
+            "pipx inject audiobook-maker piper-tts"
+        )
     if IS_MACOS:
         return "Reinstall Audiobook Maker with Homebrew."
     packages = _LINUX_PACKAGES.get(tool_name)

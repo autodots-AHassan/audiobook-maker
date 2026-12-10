@@ -1,0 +1,26 @@
+# Caddy in front of audiobook-web: a password, HTTPS and the public port.
+#
+# Settings come from environment variables (see compose.yaml and README.md):
+#   AUDIOBOOK_SITE           Address to serve. A domain such as books.example.com
+#                            gets an HTTPS certificate automatically; :8080 serves
+#                            plain HTTP on port 8080. Default :80.
+#   AUDIOBOOK_USER           Sign-in name. Default reader.
+#   AUDIOBOOK_PASSWORD_HASH  Required. Make it with: caddy hash-password
+#   AUDIOBOOK_MAX_UPLOAD     Largest upload Caddy accepts. Default 100MB; keep it
+#                            in step with audiobook-web --max-upload-mb.
+#   AUDIOBOOK_UPSTREAM       Where audiobook-web listens. Default 127.0.0.1:8000.
+
+{$AUDIOBOOK_SITE::80} {
+	# Caddy 2.8 and later also accept the newer name, basic_auth.
+	basicauth {
+		{$AUDIOBOOK_USER:reader} {$AUDIOBOOK_PASSWORD_HASH}
+	}
+
+	request_body {
+		max_size {$AUDIOBOOK_MAX_UPLOAD:100MB}
+	}
+
+	encode zstd gzip
+
+	reverse_proxy {$AUDIOBOOK_UPSTREAM:127.0.0.1:8000}
+}

@@ -1,0 +1,49 @@
+# Audiobook Maker behind Caddy. From this folder:
+#
+#   cp example.env .env        # then set AUDIOBOOK_PASSWORD_HASH
+#   docker compose up -d --build
+#
+# Only Caddy is published. audiobook-web is reachable only through it.
+
+services:
+  audiobook:
+    build:
+      context: ..
+      args:
+        PIPER_VOICES: ${PIPER_VOICES:-en_US-lessac-medium}
+    command:
+      - audiobook-web
+      - --host=0.0.0.0
+      - --port=8000
+      - --data-dir=/data
+      - --max-upload-mb=${MAX_UPLOAD_MB:-100}
+      - --max-storage-gb=${MAX_STORAGE_GB:-10}
+      - --max-queue=${MAX_QUEUE:-10}
+      - --keep-hours=${KEEP_HOURS:-24}
+    volumes:
+      - audiobook-data:/data
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.10
+    depends_on:
+      - audiobook
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    environment:
+      AUDIOBOOK_SITE: ${AUDIOBOOK_SITE:-:80}
+      AUDIOBOOK_USER: ${AUDIOBOOK_USER:-reader}
+      AUDIOBOOK_PASSWORD_HASH: ${AUDIOBOOK_PASSWORD_HASH:?Set AUDIOBOOK_PASSWORD_HASH in .env (see README.md)}
+      AUDIOBOOK_MAX_UPLOAD: ${MAX_UPLOAD_MB:-100}MB
+      AUDIOBOOK_UPSTREAM: audiobook:8000
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+
+volumes:
+  audiobook-data:
+  caddy-data:
+  caddy-config:

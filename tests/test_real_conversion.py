@@ -1,4 +1,4 @@
-"""Exercise the installed macOS speech engine and inspect the actual audio with ffprobe."""
+"""Exercise the detected speech engine and inspect the actual audio with ffprobe."""
 
 import json
 import os
@@ -11,7 +11,7 @@ import pytest
 
 from audiobook_maker.common import docx
 from audiobook_maker.settings import get_installed_voices
-from audiobook_maker.system import narrator_label
+from audiobook_maker.system import default_voice, narrator_label, speech_engine
 
 
 def make_epub(path, cover, *, epub3):
@@ -67,12 +67,14 @@ def make_epub(path, cover, *, epub3):
 def native_voice():
     if not all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe")):
         pytest.skip("Real conversion requires FFmpeg and FFprobe.")
-    if sys.platform == "darwin" and shutil.which("say"):
-
+    engine = speech_engine()
+    if engine == "macos" and sys.platform == "darwin" and shutil.which("say"):
         return next(voice for voice in get_installed_voices() if voice.startswith("Samantha"))
-    if shutil.which("espeak-ng"):
+    if engine == "piper":
+        return default_voice()  # Linux with Piper and at least one voice
+    if engine == "espeak" and shutil.which("espeak-ng"):
         return "en-us"  # Linux: eSpeak NG
-    pytest.skip("Real conversion requires macOS speech or eSpeak NG.")
+    pytest.skip("Real conversion requires macOS speech, Piper or eSpeak NG.")
 
 
 def probe(path):

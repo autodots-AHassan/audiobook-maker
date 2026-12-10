@@ -1,6 +1,7 @@
 import argparse
 import fcntl
 import os
+import subprocess
 import sys
 import traceback
 from dataclasses import replace
@@ -47,7 +48,16 @@ from .settings import (
     setting_description,
     settings_files,
 )
-from .system import check_speech_engine, list_voices, speech_engine_name
+from .system import (
+    PIPER_SUGGESTED_VOICE,
+    check_speech_engine,
+    install_hint,
+    list_voices,
+    piper_download_command,
+    piper_installed,
+    piper_voices_dir,
+    speech_engine_name,
+)
 from .terminal import GoBack, Selection, choose
 
 NAVIGATION = "Use Up and Down to move, Return to select, Escape to go back, and r to repeat."
@@ -180,6 +190,11 @@ def parse_args() -> argparse.Namespace:
         help="Delete saved settings, keeping books, audiobooks and reports, then exit.",
     )
     modes.add_argument("--voices", action="store_true", help="List the installed voices, then exit.")
+    modes.add_argument(
+        "--download-voice", nargs="*", metavar="VOICE",
+        help="Download Piper voices, such as en_US-lessac-medium, then exit. "
+             "Give no name to list every voice you can download.",
+    )
     modes.add_argument("--settings", action="store_true", help="Open settings for editing.")
     modes.add_argument("--show-settings", action="store_true", help="Display settings and exit.")
     modes.add_argument("--changelog", action="store_true", help="Show what changed in each release.")
@@ -364,6 +379,26 @@ def error_message(error: Exception) -> str:
     return "This book could not be read. Check that it opens on this computer, or try another copy."
 
 
+def _download_voices(names: list[str]) -> int:
+    if not piper_installed():
+        say(f"Piper is not installed. {install_hint('piper')}")
+        return 1
+    if not names:
+        say("Piper voices you can download. Listen to samples at "
+            "https://rhasspy.github.io/piper-samples/ and check each voice's licence there.")
+    else:
+        say(f"Downloading to {piper_voices_dir()}.")
+        piper_voices_dir().mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(piper_download_command(names))
+    if result.returncode != 0:
+        say("The download did not finish. Check the voice name and your internet connection. "
+            f"For example: audiobook --download-voice {PIPER_SUGGESTED_VOICE}")
+        return 1
+    if names:
+        say("Done. Run audiobook --voices to see your Piper voices.")
+    return 0
+
+
 def _forget_settings(args: argparse.Namespace) -> int:
     found = settings_files()
     if not found:
@@ -400,6 +435,9 @@ def _run(args: argparse.Namespace) -> int:
         for identifier, label in list_voices():
             say(identifier if identifier == label else f"{identifier}  {label}")
         return 0
+
+    if getattr(args, "download_voice", None) is not None:
+        return _download_voices(args.download_voice)
 
     if getattr(args, "forget_settings", False):
         return _forget_settings(args)

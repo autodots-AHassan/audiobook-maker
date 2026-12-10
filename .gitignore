@@ -40,3 +40,6 @@ dist/
 # Editors
 .vscode/
 .idea/
+
+# Local deployment settings, including the password hash
+deploy/.env

@@ -11,9 +11,12 @@ const STATUS_TEXT = {
   ready: "Ready to convert",
   queued: "Waiting in the queue",
   running: "Converting",
+  cancelling: "Cancelling",
+  cancelled: "Cancelled",
   done: "Finished",
   failed: "Failed",
 };
+const ACTIVE = ["analysing", "queued", "running", "cancelling"];
 
 let config = null;
 let currentJob = null;
@@ -448,7 +451,17 @@ function renderProgress(job) {
     lastAnnouncedStatus = job.status;
     if (job.status === "failed") showAlert(`Conversion failed. ${job.error || ""}`);
     else if (job.status === "done") announce("Conversion finished. Your downloads are ready.");
+    else if (job.status === "cancelled") announce("Conversion cancelled. Its files were deleted.");
     else announce(label);
+  }
+
+  const cancel = $("cancel-button");
+  const wasVisible = !cancel.hidden;
+  cancel.hidden = !job.can_cancel;
+  cancel.disabled = job.status === "cancelling";
+  // Keep keyboard focus on the page when the button it was on disappears.
+  if (wasVisible && cancel.hidden && document.activeElement === document.body) {
+    $("restart-button").focus();
   }
 
   const bar = $("job-progress");
@@ -463,7 +476,8 @@ function renderProgress(job) {
     $("progress-text").textContent = `${done} of ${total} tracks finished.`;
   } else {
     bar.removeAttribute("value");
-    $("progress-text").textContent = job.status === "failed" ? "Stopped." : "Preparing…";
+    const stopped = ["failed", "cancelled"].includes(job.status);
+    $("progress-text").textContent = stopped ? "Stopped." : "Preparing…";
   }
 
   const log = $("log");
@@ -485,6 +499,31 @@ function renderProgress(job) {
   $("expiry").textContent = `Files are deleted from the server after ${job.expires_in_hours} hours.`;
 }
 
+async function cancelConversion() {
+  if (!currentJob) return;
+  if (!window.confirm("Stop converting this book? The audio made so far will be deleted.")) return;
+  const button = $("cancel-button");
+  button.disabled = true;
+  try {
+    currentJob = await requestJson(`/api/jobs/${currentJob.id}/cancel`, { method: "POST" });
+    renderProgress(currentJob);
+    poll();
+  } catch (error) {
+    showAlert(error.message);
+    button.disabled = false;
+  }
+}
+
+async function discardBook() {
+  showAlert("");
+  if (currentJob) {
+    // Free the upload on the server; a failure here does not block the visitor.
+    fetch(`/api/jobs/${currentJob.id}/cancel`, { method: "POST" }).catch(() => {});
+  }
+  resetToStart();
+  $("upload-heading").focus();
+}
+
 // ----- polling and routing ------------------------------------------------------
 
 async function poll() {
@@ -494,7 +533,7 @@ async function poll() {
     const job = await requestJson(`/api/jobs/${currentJob.id}`);
     currentJob = job;
     route(job);
-    if (["analysing", "queued", "running"].includes(job.status)) {
+    if (ACTIVE.includes(job.status)) {
       pollTimer = window.setTimeout(poll, job.status === "analysing" ? 1000 : 1500);
     }
   } catch (error) {
@@ -595,6 +634,8 @@ function bindEvents() {
   $("convert-form").addEventListener("submit", startConversion);
   $("front-all").addEventListener("click", () => setFrontMatter(true));
   $("front-none").addEventListener("click", () => setFrontMatter(false));
+  $("cancel-button").addEventListener("click", cancelConversion);
+  $("discard-button").addEventListener("click", discardBook);
   $("restart-button").addEventListener("click", () => {
     showAlert("");
     resetToStart();

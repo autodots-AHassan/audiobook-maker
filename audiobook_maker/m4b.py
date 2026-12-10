@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Mapping, Optional, Sequence
 
-from .common import DEBUG
+from .common import DEBUG, run_cancellable
 
 
 @dataclass(frozen=True)
@@ -60,12 +60,7 @@ def _run(
 ) -> subprocess.CompletedProcess[str]:
 
     try:
-        result = subprocess.run(
-            list(command),
-            check=False,
-            capture_output=True,
-            text=True,
-        )
+        result = run_cancellable(list(command))
 
     except OSError as exc:
         raise M4BError(f"{description} failed. Check that the audio files are available.") from exc

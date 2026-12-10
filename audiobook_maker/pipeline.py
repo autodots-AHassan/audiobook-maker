@@ -650,7 +650,8 @@ def _convert_tracks(
             max_workers=worker_count,
             thread_name_prefix="audiobook-track",
         ) as executor:
-            cancelled = Event()
+            # A caller such as the web server can supply its own cancel event.
+            cancelled = TRACK_CANCEL.get() or Event()
             futures = {}
             results_by_index = {}
             try:

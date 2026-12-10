@@ -12,14 +12,17 @@ interactive command-line app:
 
 Conversions run one at a time in a queue. Each job has its own private
 project folder and an unguessable id, and is deleted after ``--keep-hours``.
+For a password, HTTPS or a public address, run it behind Caddy; see ``deploy/``.
 """
 
 import argparse
+import errno
 import json
 import os
 import queue
 import re
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -41,6 +44,7 @@ from .common import (
     MAX_SPEECH_RATE,
     MIN_SPEECH_RATE,
     SUPPORTED_EXTENSIONS,
+    TRACK_CANCEL,
     VERSION,
     ConversionOptions,
     ProjectPaths,
@@ -63,7 +67,14 @@ PREVIEW_TEXT = (
     "Hello. This is a short preview of how your audiobook will sound "
     "with this voice and speech rate."
 )
-ACTIVE_STATES = {"analysing", "queued", "running"}
+ACTIVE_STATES = {"analysing", "queued", "running", "cancelling"}
+FINISHED_STATES = {"done", "failed", "cancelled"}
+# Books that were uploaded but never started are removed after an hour.
+UNSTARTED_SECONDS = 3600
+# Keep this much disk free beyond every limit, for the system and temporary files.
+DISK_RESERVE_BYTES = 512 * 1024 * 1024
+UPLOAD_CHUNK = 1024 * 1024
+LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
 STATIC_FILES = {
     "app.css": "text/css; charset=utf-8",
@@ -116,12 +127,41 @@ class Job:
     files: list[DownloadFile] = field(default_factory=list)
     progress_done: int = 0
     progress_total: int = 0
+    cancel: threading.Event = field(default_factory=threading.Event)
     created: float = field(default_factory=time.time)
     updated: float = field(default_factory=time.time)
+    reserved: int = 0
 
 
 class RequestError(ValueError):
-    """A visitor-facing validation error."""
+    """A visitor-facing error, sent with ``status`` (400 by default)."""
+
+    def __init__(self, message: str, status: int = HTTPStatus.BAD_REQUEST) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _folder_size(folder: Path) -> int:
+    total = 0
+    for root, _dirs, names in os.walk(folder):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                pass  # removed while counting
+    return total
+
+
+def estimate_output_bytes(words: int, rate: int, bitrate: int, output: str) -> int:
+    """A generous estimate of the disk a conversion needs at its peak.
+
+    Finished audio is copied into the downloads folder and a ZIP before the
+    working copy is removed, so allow three copies of each format.
+    """
+    seconds = words / max(rate, 1) * 60
+    audio = int(seconds * bitrate * 1000 / 8)
+    formats = 2 if output == "both" else 1
+    return audio * formats * 3
 
 
 def _text_field(payload: dict, key: str) -> Optional[str]:
@@ -153,12 +193,19 @@ class JobManager:
         voices: list[dict],
         keep_hours: float,
         max_workers: Optional[int] = None,
+        max_storage_bytes: Optional[int] = None,
+        max_queue: int = 10,
     ) -> None:
         self.data_dir = data_dir
         self.voices = voices
         self.voice_ids = {voice["id"] for voice in voices}
         self.keep_seconds = keep_hours * 3600
         self.max_workers = max(1, max_workers or os.cpu_count() or 1)
+        self.max_storage_bytes = max_storage_bytes or None
+        self.max_queue = max(1, max_queue)
+        # Space promised to uploads and conversions that have not written it yet.
+        self.reserved = 0
+        self.removed_on_start = self._remove_orphans()
         self.jobs: dict[str, Job] = {}
         self.pending: "queue.Queue[str]" = queue.Queue()
         self.lock = threading.Lock()
@@ -196,7 +243,48 @@ class JobManager:
 
     # ----- step 1: upload and analyse -----------------------------------
 
-    def upload(self, filename: str, data: bytes) -> Job:
+    def _remove_orphans(self) -> int:
+        """Delete job folders left by an earlier run; their jobs no longer exist."""
+        removed = 0
+        for folder in self.data_dir.iterdir():
+            if folder.is_dir() and not folder.is_symlink() and JOB_ID_PATTERN.match(folder.name):
+                shutil.rmtree(folder, ignore_errors=True)
+                removed += 1
+        return removed
+
+    def _used_bytes(self) -> int:
+        # Walk the folder before taking the lock so status polling never waits on it.
+        return _folder_size(self.data_dir) if self.max_storage_bytes is not None else 0
+
+    def _check_space(self, needed: int, used: int, message: str) -> None:
+        """Reserve ``needed`` bytes, or refuse when the server is out of room.
+
+        Call with ``self.lock`` held. Release with ``_release``.
+        """
+        free = shutil.disk_usage(self.data_dir).free - self.reserved
+        over_limit = (
+            self.max_storage_bytes is not None
+            and used + self.reserved + needed > self.max_storage_bytes
+        )
+        if over_limit or free - needed < DISK_RESERVE_BYTES:
+            raise RequestError(message, HTTPStatus.INSUFFICIENT_STORAGE)
+        self.reserved += needed
+
+    def _check_queue(self) -> None:
+        """Refuse new work while ``max_queue`` books are waiting. Hold ``self.lock``."""
+        waiting = sum(1 for job in self.jobs.values() if job.status in ACTIVE_STATES)
+        if waiting >= self.max_queue:
+            raise RequestError(
+                "The server is busy with other books. Try again in a few minutes.",
+                HTTPStatus.SERVICE_UNAVAILABLE,
+            )
+
+    def _release(self, amount: int) -> None:
+        with self.lock:
+            self.reserved = max(0, self.reserved - amount)
+
+    def upload(self, filename: str, stream, length: int) -> Job:
+        """Save ``length`` bytes from ``stream`` as a new book, then analyse it."""
         name = Path(filename.replace("\\", "/")).name.strip()
         if not name or name.startswith("."):
             raise RequestError("The uploaded file needs a name.")
@@ -205,16 +293,37 @@ class JobManager:
             raise RequestError("Unsupported file type. Choose a PDF, TXT, DOCX, or EPUB book.")
         if suffix == ".pdf" and shutil.which("pdftotext") is None:
             raise RequestError("PDF books are not supported on this server.")
-        if not data:
+        if length <= 0:
             raise RequestError("The chosen file is empty.")
+
+        used = self._used_bytes()
+        with self.lock:
+            self._check_queue()
+            self._check_space(
+                length, used, "The server is out of space for new books. Try again later."
+            )
 
         job_id = uuid.uuid4().hex
         directory = self.data_dir / job_id
-        paths = ProjectPaths.from_project_dir(directory / "project")
-        for folder in paths.required_directories():
-            folder.mkdir(parents=True, exist_ok=True)
-        source = paths.source_dir / name
-        source.write_bytes(data)
+        try:
+            paths = ProjectPaths.from_project_dir(directory / "project")
+            for folder in paths.required_directories():
+                folder.mkdir(parents=True, exist_ok=True)
+            source = paths.source_dir / name
+            # Stream to disk so large uploads never sit in memory.
+            remaining = length
+            with source.open("wb") as handle:
+                while remaining:
+                    chunk = stream.read(min(UPLOAD_CHUNK, remaining))
+                    if not chunk:
+                        raise RequestError("The upload was interrupted. Try again.")
+                    handle.write(chunk)
+                    remaining -= len(chunk)
+        except BaseException:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+        finally:
+            self._release(length)
 
         job = Job(job_id, name, directory, paths, source)
         with self.lock:
@@ -237,8 +346,12 @@ class JobManager:
                 result, status = None, "failed"
                 error = f"The book could not be read. {exc}".strip()
         with self.lock:
-            job.analysis, job.status, job.error = result, status, error
+            cancelled = job.status == "cancelled"
+            if not cancelled:
+                job.analysis, job.status, job.error = result, status, error
             job.updated = time.time()
+        if cancelled:
+            shutil.rmtree(job.directory, ignore_errors=True)
 
     # ----- step 2: start conversion -------------------------------------
 
@@ -267,7 +380,9 @@ class JobManager:
             if job.status != "ready" or job.analysis is None:
                 raise RequestError("This book is not ready to convert.")
             front_count = len(job.analysis["front_sections"])
+            words = int(job.analysis.get("words_total") or 0)
 
+        used = self._used_bytes()
         keep = payload.get("front_matter", [])
         if not isinstance(keep, list) or not all(
             isinstance(index, int) and 0 <= index < front_count for index in keep
@@ -301,28 +416,70 @@ class JobManager:
         with self.lock:
             if job.status != "ready":
                 raise RequestError("This book is not ready to convert.")
+            self._check_queue()
+            needed = estimate_output_bytes(words, rate, bitrate, output)
+            self._check_space(
+                needed,
+                used,
+                "There is not enough space on the server for this audiobook right now. "
+                "Try again later, or choose a lower bitrate or one output format.",
+            )
             job.settings, job.options = settings, options
+            job.reserved = needed
             job.status, job.updated = "queued", time.time()
         self.pending.put(job.id)
+
+    def cancel(self, job: Job) -> None:
+        """Stop a book at any stage before it finishes, and delete its files."""
+        with self.lock:
+            status = job.status
+            if status in FINISHED_STATES:
+                raise RequestError("This book has already finished.", HTTPStatus.CONFLICT)
+            if status == "cancelling":
+                return
+            job.cancel.set()
+            job.updated = time.time()
+            if status == "running":
+                # The worker stops the conversion, then removes the files.
+                job.status = "cancelling"
+                return
+            job.status = "cancelled"
+            released = job.reserved
+            job.reserved = 0
+        self._release(released)
+        if status != "analysing":
+            # Analysis is still reading the file; it removes the folder when it ends.
+            shutil.rmtree(job.directory, ignore_errors=True)
 
     def _work(self) -> None:
         while True:
             job_id = self.pending.get()
             with self.lock:
                 job = self.jobs.get(job_id)
-                if job is None:
-                    continue
+                if job is None or job.status != "queued":
+                    continue  # cancelled while waiting
                 job.status = "running"
                 self.current = job
+            token = TRACK_CANCEL.set(job.cancel)
             try:
                 self._run(job)
                 status, error = "done", None
             except Exception as exc:  # report every failure to the visitor
                 status, error = "failed", str(exc) or exc.__class__.__name__
+            finally:
+                TRACK_CANCEL.reset(token)
             with self.lock:
+                if job.cancel.is_set():
+                    status, error = "cancelled", None
+                    job.files = []
                 job.status, job.error = status, error
                 job.updated = time.time()
                 self.current = None
+                released = job.reserved
+                job.reserved = 0
+            self._release(released)
+            if status == "cancelled":
+                shutil.rmtree(job.directory, ignore_errors=True)
 
     def _run(self, job: Job) -> None:
         paths = job.paths
@@ -402,12 +559,15 @@ class JobManager:
             self.remove_expired()
 
     def remove_expired(self, now: Optional[float] = None) -> None:
-        cutoff = (now or time.time()) - self.keep_seconds
+        now = now or time.time()
+        unstarted = min(self.keep_seconds, UNSTARTED_SECONDS)
         with self.lock:
             expired = [
                 job
                 for job in self.jobs.values()
-                if job.status not in ACTIVE_STATES and job.updated < cutoff
+                if job.status not in ACTIVE_STATES
+                and job.updated
+                < now - (unstarted if job.status == "ready" else self.keep_seconds)
             ]
             for job in expired:
                 del self.jobs[job.id]
@@ -435,6 +595,7 @@ class JobManager:
                 "error": job.error,
                 "analysis": job.analysis,
                 "queue_position": ahead,
+                "can_cancel": job.status in {"analysing", "ready", "queued", "running"},
                 "progress": {"done": job.progress_done, "total": job.progress_total},
                 "log": list(job.log),
                 "files": [
@@ -461,6 +622,7 @@ class JobManager:
             "max_upload_mb": max_upload_bytes // (1024 * 1024),
             "pdf": shutil.which("pdftotext") is not None,
             "keep_hours": self.keep_seconds / 3600,
+            "unstarted_hours": min(self.keep_seconds, UNSTARTED_SECONDS) / 3600,
         }
 
 
@@ -505,10 +667,14 @@ def make_handler(manager: JobManager, max_upload_bytes: int):
                 self._error(HTTPStatus.NOT_FOUND, "This book was not found or has expired.")
             return job
 
-        def _read_body(self, limit: int) -> Optional[bytes]:
+        def _body_length(self, limit: int) -> Optional[int]:
+            """Return the declared body size, or send an error and return None."""
             try:
                 length = int(self.headers.get("Content-Length", ""))
             except ValueError:
+                length = -1
+            if length < 0:
+                self.close_connection = True
                 self._error(HTTPStatus.LENGTH_REQUIRED, "The upload size is missing.")
                 return None
             if length > limit:
@@ -520,7 +686,11 @@ def make_handler(manager: JobManager, max_upload_bytes: int):
                     else "The request is too large.",
                 )
                 return None
-            return self.rfile.read(length)
+            return length
+
+        def _read_body(self, limit: int) -> Optional[bytes]:
+            length = self._body_length(limit)
+            return None if length is None else self.rfile.read(length)
 
         # ----- routes ------------------------------------------------
 
@@ -595,16 +765,36 @@ def make_handler(manager: JobManager, max_upload_bytes: int):
             url = urlparse(self.path)
             parts = url.path.strip("/").split("/")
             if url.path == "/api/books":
-                data = self._read_body(max_upload_bytes)
-                if data is None:
+                length = self._body_length(max_upload_bytes)
+                if length is None:
                     return
                 params = {key: values[-1] for key, values in parse_qs(url.query).items()}
                 try:
-                    job = manager.upload(params.get("filename", ""), data)
+                    job = manager.upload(params.get("filename", ""), self.rfile, length)
                 except RequestError as error:
-                    self._error(HTTPStatus.BAD_REQUEST, str(error))
+                    # The body may be unread, so the connection cannot be reused.
+                    self.close_connection = True
+                    self._error(error.status, str(error))
                     return
                 self._json(HTTPStatus.CREATED, manager.describe(job))
+                return
+            if (
+                len(parts) == 4
+                and parts[:2] == ["api", "jobs"]
+                and JOB_ID_PATTERN.match(parts[2])
+                and parts[3] == "cancel"
+            ):
+                if self._read_body(MAX_JSON_BYTES) is None:
+                    return
+                job = self._job_from(parts)
+                if job is None:
+                    return
+                try:
+                    manager.cancel(job)
+                except RequestError as error:
+                    self._error(error.status, str(error))
+                    return
+                self._json(HTTPStatus.OK, manager.describe(job))
                 return
             if (
                 len(parts) == 4
@@ -624,7 +814,7 @@ def make_handler(manager: JobManager, max_upload_bytes: int):
                     self._error(HTTPStatus.BAD_REQUEST, "The settings were not valid JSON.")
                     return
                 except RequestError as error:
-                    self._error(HTTPStatus.BAD_REQUEST, str(error))
+                    self._error(error.status, str(error))
                     return
                 self._json(HTTPStatus.ACCEPTED, manager.describe(job))
                 return
@@ -640,7 +830,12 @@ def parse_args(argv=None) -> argparse.Namespace:
         default="127.0.0.1",
         help="Address to listen on. Use 0.0.0.0 to accept visitors from other computers.",
     )
-    parser.add_argument("--port", type=int, default=8000, help="Port to listen on (default 8000).")
+    parser.add_argument(
+        "--port",
+        type=_port,
+        default=8000,
+        help="Port to listen on (default 8000; 0 picks a free one).",
+    )
     parser.add_argument(
         "--data-dir",
         type=Path,
@@ -660,7 +855,29 @@ def parse_args(argv=None) -> argparse.Namespace:
         type=int,
         help="Most tracks one conversion may process at once (default: number of CPU cores).",
     )
+    parser.add_argument(
+        "--max-storage-gb",
+        type=float,
+        default=10,
+        help="Most disk space for uploads and audiobooks, in GB (default 10; 0 for no limit).",
+    )
+    parser.add_argument(
+        "--max-queue",
+        type=int,
+        default=10,
+        help="Most books being read, waiting or converting at once (default 10).",
+    )
     return parser.parse_args(argv)
+
+
+def _port(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError:
+        port = -1
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError("must be a whole number from 0 to 65535")
+    return port
 
 
 def main(argv=None) -> int:
@@ -677,16 +894,42 @@ def main(argv=None) -> int:
     data_dir.mkdir(parents=True, exist_ok=True)
 
     voices = [{"id": identifier, "name": label} for identifier, label in list_voices()]
-    manager = JobManager(data_dir, voices, args.keep_hours, args.max_workers)
-    server = ThreadingHTTPServer(
-        (args.host, args.port), make_handler(manager, args.max_upload_mb * 1024 * 1024)
+    manager = JobManager(
+        data_dir,
+        voices,
+        args.keep_hours,
+        args.max_workers,
+        max_storage_bytes=int(args.max_storage_gb * 1024**3),
+        max_queue=args.max_queue,
     )
+    try:
+        server = ThreadingHTTPServer(
+            (args.host, args.port), make_handler(manager, args.max_upload_mb * 1024 * 1024)
+        )
+    except OSError as error:
+        if error.errno == errno.EADDRINUSE:
+            message = f"Port {args.port} is already in use. Choose another with --port."
+        elif error.errno == errno.EACCES:
+            message = f"Port {args.port} needs administrator rights. Choose one above 1023."
+        else:
+            message = f"Could not listen on {args.host}:{args.port}. {error.strerror or error}"
+        print(message, file=sys.stderr, flush=True)
+        return 1
     server.daemon_threads = True
     shown_host = "localhost" if args.host in ("127.0.0.1", "0.0.0.0", "") else args.host
     print(f"Audiobook Maker {VERSION} web server", flush=True)
     print(f"Speech engine: {speech_engine_name()} ({len(voices)} voices)", flush=True)
     print(f"Data folder: {data_dir}", flush=True)
+    if manager.removed_on_start:
+        count = manager.removed_on_start
+        print(f"Removed {count} {'book' if count == 1 else 'books'} left from an earlier run.", flush=True)
     print(f"Open http://{shown_host}:{server.server_address[1]}/ in a browser.", flush=True)
+    if args.host not in LOOPBACK_HOSTS:
+        print(
+            "Anyone who can reach this address can use the server. For a password "
+            "and HTTPS, run it behind Caddy as described in deploy/README.md.",
+            flush=True,
+        )
     try:
         server.serve_forever()
     except KeyboardInterrupt:

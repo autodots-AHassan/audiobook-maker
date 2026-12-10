@@ -274,24 +274,30 @@ def say(message: str = "") -> None:
     print(cleaned, flush=True)
 
 
-def run_command(command: list[str], description: str) -> subprocess.CompletedProcess:
+def run_cancellable(command: list[str]) -> subprocess.CompletedProcess:
+    """Run a command, stopping it early if the current cancel event is set."""
     cancelled = TRACK_CANCEL.get()
     if cancelled is None:
-        result = subprocess.run(command, text=True, capture_output=True)
-    else:
-        with subprocess.Popen(
-            command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-        ) as process:
-            while True:
-                try:
-                    stdout, stderr = process.communicate(timeout=0.1)
-                    break
-                except subprocess.TimeoutExpired:
-                    if cancelled.is_set():
-                        process.kill()
-                        process.communicate()
-                        raise InterruptedError("Track conversion cancelled.")
-            result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+        return subprocess.run(command, text=True, capture_output=True)
+    if cancelled.is_set():
+        raise InterruptedError("Conversion cancelled.")
+    with subprocess.Popen(
+        command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    ) as process:
+        while True:
+            try:
+                stdout, stderr = process.communicate(timeout=0.1)
+                break
+            except subprocess.TimeoutExpired:
+                if cancelled.is_set():
+                    process.kill()
+                    process.communicate()
+                    raise InterruptedError("Conversion cancelled.") from None
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def run_command(command: list[str], description: str) -> subprocess.CompletedProcess:
+    result = run_cancellable(command)
     if result.returncode != 0:
         message = f"Could not complete {description}."
         if DEBUG.get():

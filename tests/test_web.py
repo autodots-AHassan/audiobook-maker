@@ -208,3 +208,149 @@ def test_preview_validates_and_caches(server, monkeypatch):
     assert made == [("en-us", 200)]
     assert request(base + "/api/preview?voice=bad&rate=200")[0] == 400
     assert request(base + "/api/preview?voice=en-us&rate=9999")[0] == 400
+
+
+def blocking_conversion(monkeypatch):
+    """Make conversions run a long command that only cancellation can stop."""
+    from audiobook_maker.common import run_cancellable
+
+    def slow_process_source(*_args):
+        run_cancellable(["sleep", "30"])
+        return ConversionOutcome.COMPLETED
+
+    monkeypatch.setattr(web, "process_source", slow_process_source)
+
+
+def start(base, job_id, **settings):
+    payload = {"voice": "en-us", "rate": 200, "output": "m4b", "bitrate": 128, **settings}
+    return request(f"{base}/api/jobs/{job_id}/start", json_body=payload)
+
+
+def cancel(base, job_id):
+    return request(f"{base}/api/jobs/{job_id}/cancel", data=b"")
+
+
+def test_cancel_before_start_deletes_the_upload(server):
+    base, manager, _calls = server
+    job = upload(base)
+    directory = manager.get(job["id"]).directory
+    assert job["can_cancel"] is True
+
+    status, body, _ = cancel(base, job["id"])
+    assert status == 200 and json.loads(body)["status"] == "cancelled"
+    assert not directory.exists()
+    assert cancel(base, job["id"])[0] == 409
+    assert start(base, job["id"])[0] == 400
+
+
+def test_cancel_stops_a_running_conversion_and_frees_the_queue(server, monkeypatch):
+    base, manager, _calls = server
+    blocking_conversion(monkeypatch)
+    manager.max_queue = 1
+    job = upload(base)
+    assert start(base, job["id"])[0] == 202
+    wait_for(base, job["id"], {"running"})
+
+    # The queue is full while the conversion runs.
+    status, body, _ = request(base + "/api/books?filename=Other.txt", b"More text")
+    assert status == 503 and "busy" in json.loads(body)["error"]
+
+    began = time.monotonic()
+    status, body, _ = cancel(base, job["id"])
+    assert status == 200 and json.loads(body)["status"] in {"cancelling", "cancelled"}
+    job = wait_for(base, job["id"], {"cancelled", "failed", "done"})
+    assert job["status"] == "cancelled" and job["error"] is None and job["files"] == []
+    assert time.monotonic() - began < 5
+    assert not manager.get(job["id"]).directory.exists()
+    assert manager.reserved == 0
+
+    status, _, _ = request(base + "/api/books?filename=Other.txt", b"More text")
+    assert status == 201
+
+
+def test_cancel_while_queued_skips_the_conversion(server, monkeypatch):
+    base, manager, calls = server
+    blocking_conversion(monkeypatch)
+    first, second = upload(base), upload(base)
+    assert start(base, first["id"])[0] == 202
+    wait_for(base, first["id"], {"running"})
+    assert start(base, second["id"])[0] == 202
+    queued = json.loads(request(f"{base}/api/jobs/{second['id']}")[1])
+    assert queued["status"] == "queued" and queued["queue_position"] == 1
+
+    assert json.loads(cancel(base, second["id"])[1])["status"] == "cancelled"
+    cancel(base, first["id"])
+    wait_for(base, first["id"], {"cancelled"})
+    time.sleep(0.1)
+    assert manager.get(second["id"]).status == "cancelled"
+
+
+def test_storage_limit_refuses_uploads_and_large_conversions(server):
+    base, manager, _calls = server
+    manager.max_storage_bytes = 4
+    status, body, _ = request(base + "/api/books?filename=Book.txt", b"Some text")
+    assert status == 507 and "out of space" in json.loads(body)["error"]
+
+    manager.max_storage_bytes = 64 * 1024
+    job = upload(base)
+    # 1,200 words at 200 words per minute is six minutes of audio: megabytes, not kilobytes.
+    status, body, _ = start(base, job["id"])
+    assert status == 507 and "lower bitrate" in json.loads(body)["error"]
+    assert manager.get(job["id"]).status == "ready" and manager.reserved == 0
+
+
+def test_estimate_output_bytes_counts_every_copy():
+    one = web.estimate_output_bytes(1800, 180, 128, "m4b")
+    assert one == 10 * 60 * 128 * 1000 // 8 * 3
+    assert web.estimate_output_bytes(1800, 180, 128, "both") == one * 2
+
+
+def test_interrupted_upload_leaves_nothing_behind(server):
+    import io
+
+    _base, manager, _calls = server
+    with pytest.raises(web.RequestError, match="interrupted"):
+        manager.upload("Book.txt", io.BytesIO(b"short"), 100)
+    assert list(manager.data_dir.iterdir()) == []
+    assert manager.reserved == 0 and manager.jobs == {}
+
+
+def test_unstarted_books_expire_sooner(server):
+    base, manager, _calls = server
+    manager.keep_seconds = 24 * 3600
+    job = upload(base)
+    manager.remove_expired(now=time.time() + 1800)
+    assert manager.get(job["id"]) is not None
+    manager.remove_expired(now=time.time() + 2 * 3600)
+    assert manager.get(job["id"]) is None
+
+
+def test_port_option_and_busy_port_message(capsys, tmp_path, monkeypatch):
+    with pytest.raises(SystemExit):
+        web.parse_args(["--port", "70000"])
+    assert web.parse_args(["--port", "0"]).port == 0
+
+    monkeypatch.setattr(web, "check_tool", lambda _tool: None)
+    monkeypatch.setattr(web, "check_speech_engine", lambda: None)
+    monkeypatch.setattr(web, "list_voices", lambda: [("en-us", "English")])
+    holder = ThreadingHTTPServer(("127.0.0.1", 0), web.make_handler(None, 1))
+    try:
+        port = holder.server_address[1]
+        assert web.main(["--port", str(port), "--data-dir", str(tmp_path)]) == 1
+    finally:
+        holder.server_close()
+        set_say_listener(None)
+        set_progress_listener(None)
+    assert f"Port {port} is already in use" in capsys.readouterr().err
+
+
+def test_job_folders_from_an_earlier_run_are_removed(tmp_path):
+    old_job = tmp_path / ("a" * 32)
+    (old_job / "downloads").mkdir(parents=True)
+    keep = tmp_path / "notes"
+    keep.mkdir()
+    manager = web.JobManager(tmp_path, VOICES, keep_hours=1)
+    set_say_listener(None)
+    set_progress_listener(None)
+    assert manager.removed_on_start == 1
+    assert not old_job.exists() and keep.exists()
