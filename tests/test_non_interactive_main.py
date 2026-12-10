@@ -94,7 +94,7 @@ def test_missing_explicit_source_fails(tmp_path):
             paths,
         )
 
-    assert "not found" in str(error.value).lower()
+    assert "could not find" in str(error.value).lower()
 
 
 def test_unsupported_explicit_source_fails(tmp_path):
@@ -108,4 +108,16 @@ def test_unsupported_explicit_source_fails(tmp_path):
             paths,
         )
 
-    assert "unsupported" in str(error.value).lower()
+    assert "choose a pdf" in str(error.value).lower()
+
+
+
+def test_non_interactive_source_without_detected_author_gets_safe_default():
+    from audiobook_maker.common import ConversionOptions
+    from audiobook_maker.pipeline import _choose_book_identity
+
+    title, author = _choose_book_identity(
+        None, "Example", None, [], ConversionOptions(non_interactive=True)
+    )
+    assert title == "Example"
+    assert author == "Unknown Author"

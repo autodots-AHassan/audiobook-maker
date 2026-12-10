@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 
+import os
 import re
 import shutil
 import subprocess
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from threading import Event
+from typing import Optional
 
 try:
     import docx
@@ -13,33 +16,33 @@ except ImportError:
     docx = None
 
 try:
-    from ebooklib import ITEM_DOCUMENT, ITEM_IMAGE
-    from ebooklib import epub as ebook_epub
-except ImportError:
-    ebook_epub = None
-    ITEM_DOCUMENT = None
-    ITEM_IMAGE = None
-
-try:
     from bs4 import BeautifulSoup
 except ImportError:
     BeautifulSoup = None
 
 from . import __version__
-from .system import application_data_dir, default_rate, default_voice, install_hint
 
 VERSION = f"v{__version__}"
-# Defaults follow the speech engine: macOS voices, or eSpeak NG on Linux.
-DEFAULT_VOICE = default_voice()
-DEFAULT_RATE = default_rate()
+DEFAULT_VOICE = "Daniel (Enhanced)"
+DEFAULT_RATE = 325
 MIN_SPEECH_RATE = 80
 MAX_SPEECH_RATE = 500
 DEFAULT_BITRATE = 192
 SAMPLE_RATE = 44100
 SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".docx", ".epub"}
 
-APPLICATION_SUPPORT_DIR = application_data_dir()
-SETTINGS_PATH = APPLICATION_SUPPORT_DIR / "settings.json"
+APPLICATION_SUPPORT_DIR = Path.home() / "Library" / "Application Support" / "Audiobook Maker"
+SOURCE_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_SETTINGS_DIR = (
+    SOURCE_ROOT / ".audiobook-maker-dev"
+    if (SOURCE_ROOT / "pyproject.toml").is_file()
+    else APPLICATION_SUPPORT_DIR
+)
+SETTINGS_PATH = Path(
+    os.environ.get("AUDIOBOOK_MAKER_SETTINGS_FILE") or DEFAULT_SETTINGS_DIR / "settings.json"
+).expanduser()
+DEBUG = ContextVar("debug", default=False)
+TRACK_CANCEL: ContextVar[Optional[Event]] = ContextVar("track_cancel", default=None)
 
 
 @dataclass(frozen=True)
@@ -182,6 +185,12 @@ class Settings:
     original_action: Optional[str] = None
 
     project_dir: Optional[Path] = None
+    verbosity: str = "standard"
+    spoken_prompts: bool = False
+    spoken_progress: bool = False
+    spoken_completion: bool = False
+    completion_sound: bool = False
+    notifications: bool = True
 
 
 @dataclass(frozen=True)
@@ -193,8 +202,6 @@ class ConversionOptions:
     author: Optional[str] = None
     front_matter: Optional[str] = None
     jobs: Optional[int] = None
-    # Indexes of detected front-matter sections to keep; overrides front_matter.
-    front_matter_keep: Optional[tuple[int, ...]] = None
 
 
 @dataclass
@@ -225,46 +232,33 @@ class ExtractedSource:
     details: list[str] = field(default_factory=list)
 
 
-_say_listener: Optional[Callable[[str], None]] = None
-
-
-def set_say_listener(listener: Optional[Callable[[str], None]]) -> None:
-    """Send progress messages to a callback instead of standard output."""
-    global _say_listener
-    _say_listener = listener
-
-
-_progress_listener: Optional[Callable[[int, int], None]] = None
-
-
-def set_progress_listener(listener: Optional[Callable[[int, int], None]]) -> None:
-    """Receive (finished tracks, total tracks) while a book converts."""
-    global _progress_listener
-    _progress_listener = listener
-
-
-def report_progress(done: int, total: int) -> None:
-    listener = _progress_listener
-    if listener is not None:
-        listener(done, total)
-
-
 def say(message: str = "") -> None:
-    listener = _say_listener
-    if listener is not None:
-        listener(message)
-        return
-    print(message, flush=True)
+    print("".join(char for char in message if char.isprintable() or char in "\n\t"), flush=True)
 
 
 def run_command(command: list[str], description: str) -> subprocess.CompletedProcess:
-    result = subprocess.run(command, text=True, capture_output=True)
+    cancelled = TRACK_CANCEL.get()
+    if cancelled is None:
+        result = subprocess.run(command, text=True, capture_output=True)
+    else:
+        with subprocess.Popen(
+            command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        ) as process:
+            while True:
+                try:
+                    stdout, stderr = process.communicate(timeout=0.1)
+                    break
+                except subprocess.TimeoutExpired:
+                    if cancelled.is_set():
+                        process.kill()
+                        process.communicate()
+                        raise InterruptedError("Track conversion cancelled.")
+            result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
     if result.returncode != 0:
-        raise RuntimeError(
-            f"Command failed while doing: {description}\n\n"
-            f"Command: {' '.join(command)}\n\n"
-            f"Error:\n{result.stderr.strip()}"
-        )
+        message = f"Could not complete {description}."
+        if DEBUG.get():
+            message += f"\nCommand: {command!r} (status {result.returncode})\n{result.stderr.strip()}"
+        raise RuntimeError(message)
     return result
 
 
@@ -272,5 +266,6 @@ def check_tool(tool_name: str) -> None:
     if shutil.which(tool_name) is not None:
         return
 
-    hint = install_hint(tool_name)
-    raise RuntimeError(f"Missing required tool: {tool_name}. {hint}")
+    if tool_name == "say":
+        raise RuntimeError("The macOS speech service is unavailable. Try restarting your Mac.")
+    raise RuntimeError("A component needed for conversion is missing. Reinstall Audiobook Maker with Homebrew.")

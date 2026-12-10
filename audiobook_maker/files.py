@@ -1,9 +1,9 @@
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Optional
 
-from .common import SUPPORTED_EXTENSIONS
-from .system import move_to_trash
+from .common import DEBUG, SUPPORTED_EXTENSIONS
 
 
 def unique_destination(directory: Path, source_name: str) -> Path:
@@ -26,24 +26,42 @@ def handle_successful_original(
     converted_originals_dir: Path,
 ) -> str:
     if action == "keep" or action is None:
-        return "Original kept in Books to Convert."
+        return "Original kept in place."
 
     if action == "archive":
         converted_originals_dir.mkdir(parents=True, exist_ok=True)
         destination = unique_destination(converted_originals_dir, source_path.name)
         shutil.move(str(source_path), str(destination))
-        return f"Original moved to Converted Originals as: {destination.name}"
+        return f"Original saved in Converted Originals as {destination.name}"
 
     if action == "trash":
-        error_detail = move_to_trash(source_path)
-        if not error_detail:
-            return "Original moved to the Bin."
-        raise RuntimeError(
-            "The audiobook was created, but the original is still present "
-            "and could not be moved to the Bin. " + error_detail
+        result = subprocess.run(
+            [
+                "osascript",
+                "-e",
+                "on run argv",
+                "-e",
+                'tell application "Finder" to delete POSIX file (item 1 of argv)',
+                "-e",
+                "end run",
+                str(source_path),
+            ],
+            text=True,
+            capture_output=True,
         )
+        # Finder can report an AppleScript error after moving the file.
+        # Check whether the original actually remains before declaring failure.
+        if not source_path.exists():
+            return "Original moved to the Bin."
 
-    return "Original kept in Books to Convert."
+        message = (
+            "The original is still in its folder. Check that Finder can move it to the Bin."
+        )
+        if DEBUG.get():
+            message += f"\n{result.stderr.strip() or result.stdout.strip()}"
+        raise RuntimeError(message)
+
+    return "Original kept in place."
 
 
 def find_supported_sources(source_dir: Path) -> list[Path]:

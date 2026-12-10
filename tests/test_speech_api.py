@@ -32,7 +32,6 @@ def test_speech_audio_falls_back_to_say_without_pyobjc(tmp_path, monkeypatch):
     commands = []
 
     monkeypatch.setattr(audio, "NSSpeechSynthesizer", None)
-    monkeypatch.setattr(audio, "speech_engine", lambda: "macos")
     monkeypatch.setattr(
         audio,
         "run_command",
@@ -64,24 +63,3 @@ def test_speech_audio_falls_back_to_say_without_pyobjc(tmp_path, monkeypatch):
     ]
 
     audio._speech_voice_identifier.cache_clear()
-
-
-def test_speech_audio_uses_espeak_without_say(tmp_path, monkeypatch):
-    text_file = tmp_path / "chapter.txt"
-    text_file.write_text("Example chapter.", encoding="utf-8")
-    wav_file = tmp_path / "chapter.wav"
-    commands = []
-
-    monkeypatch.setattr(audio, "speech_engine", lambda: "espeak")
-    monkeypatch.setattr(
-        audio,
-        "run_command",
-        lambda command, description: commands.append(command),
-    )
-
-    audio._create_speech_audio(text_file, wav_file, Settings(voice="en-us", rate=180))
-
-    assert commands == [
-        ["espeak-ng", "-v", "en-us", "-s", "180", "-f", str(text_file), "-w", str(wav_file)]
-    ]
-    assert audio.narrator_label("en-us") == "eSpeak NG en-us"

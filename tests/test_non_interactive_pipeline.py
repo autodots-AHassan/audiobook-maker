@@ -69,7 +69,7 @@ def make_book() -> PreparedBook:
 
 def test_non_interactive_front_matter_defaults_to_skip(monkeypatch):
     monkeypatch.setattr("audiobook_maker.pipeline.review_front_matter", fail_prompt)
-    monkeypatch.setattr("audiobook_maker.pipeline.ask", fail_prompt)
+    monkeypatch.setattr("audiobook_maker.pipeline.confirm", fail_prompt)
 
     plan = _review_track_plan(
         make_book(),
@@ -83,7 +83,7 @@ def test_non_interactive_front_matter_defaults_to_skip(monkeypatch):
 
 def test_non_interactive_front_matter_can_be_kept(monkeypatch):
     monkeypatch.setattr("audiobook_maker.pipeline.review_front_matter", fail_prompt)
-    monkeypatch.setattr("audiobook_maker.pipeline.ask", fail_prompt)
+    monkeypatch.setattr("audiobook_maker.pipeline.confirm", fail_prompt)
 
     book = make_book()
     plan = _review_track_plan(
