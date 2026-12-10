@@ -4,7 +4,7 @@ All notable changes to Audiobook Maker are documented in this file.
 
 The project uses semantic versioning for public releases.
 
-## [Unreleased]
+## [2.1.0] - 2026-12-10
 
 - Run on Linux with eSpeak NG voices. The speech engine, settings folder,
   notifications, completion sound and Bin are detected when the app starts.
