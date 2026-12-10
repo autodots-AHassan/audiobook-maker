@@ -8,15 +8,33 @@ from http.server import ThreadingHTTPServer
 import pytest
 
 import audiobook_maker.web as web
-from audiobook_maker.common import say, set_say_listener
-from audiobook_maker.pipeline import ConversionOutcome
+from audiobook_maker.common import say, set_progress_listener, set_say_listener
+from audiobook_maker.pipeline import BookAnalysis, ConversionOutcome, FrontSectionSummary
 
-VOICES = [{"id": "en-us", "name": "English"}]
+VOICES = [{"id": "en-us", "name": "English"}, {"id": "en-gb", "name": "British"}]
+ANALYSIS = BookAnalysis(
+    source_type="TXT",
+    suggested_title="Suggested Title",
+    suggested_author="Suggested Author",
+    words_total=1200,
+    main_start="Chapter 1",
+    main_headings=["Chapter 1", "Chapter 2"],
+    front_sections=[
+        FrontSectionSummary("Copyright", "likely remove", 20, "Copyright 2026"),
+        FrontSectionSummary("Dedication", "likely keep", 6, "For my family"),
+    ],
+    warnings=[],
+    details=[],
+    has_cover_art=False,
+)
 
 
 @pytest.fixture
 def server(tmp_path, monkeypatch):
+    calls = []
+
     def fake_process_source(source, settings, _authors, _force, paths, options):
+        calls.append((settings, options))
         say(f"Converting {source.name} with {settings.voice}")
         book_dir = paths.finished_dir / (options.title or "Book")
         book_dir.mkdir(parents=True)
@@ -24,73 +42,169 @@ def server(tmp_path, monkeypatch):
         (paths.reports_dir / "Book report.txt").write_text("report", encoding="utf-8")
         return ConversionOutcome.COMPLETED
 
+    monkeypatch.setattr(web, "analyse_source", lambda *_args: ANALYSIS)
     monkeypatch.setattr(web, "process_source", fake_process_source)
-    manager = web.JobManager(tmp_path, VOICES, keep_hours=1)
+    manager = web.JobManager(tmp_path, VOICES, keep_hours=1, max_workers=4)
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), web.make_handler(manager, 1024))
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
-    yield f"http://127.0.0.1:{httpd.server_address[1]}"
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}", manager, calls
     httpd.shutdown()
     httpd.server_close()
     set_say_listener(None)
+    set_progress_listener(None)
 
 
-def request(url, data=None):
+def request(url, data=None, json_body=None):
+    headers = {}
+    if json_body is not None:
+        data = json.dumps(json_body).encode()
+        headers["Content-Type"] = "application/json"
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, data=data)) as response:
-            return response.status, response.read()
+        with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers)) as r:
+            return r.status, r.read(), r.headers
     except urllib.error.HTTPError as error:
-        return error.code, error.read()
+        return error.code, error.read(), error.headers
 
 
-def test_index_and_config(server):
-    status, body = request(server + "/")
-    assert status == 200 and b"Audiobook Maker" in body
-    status, body = request(server + "/api/config")
-    assert status == 200 and json.loads(body)["voices"] == VOICES
+def wait_for(base, job_id, states):
+    for _ in range(200):
+        job = json.loads(request(f"{base}/api/jobs/{job_id}")[1])
+        if job["status"] in states:
+            return job
+        time.sleep(0.02)
+    raise AssertionError(job)
 
 
-def test_upload_convert_and_download(server):
-    status, body = request(
-        server + "/api/jobs?filename=Book.txt&voice=en-us&title=My%20Book", b"Some text"
-    )
+def upload(base):
+    status, body, _ = request(base + "/api/books?filename=Book.txt", b"Some text")
     assert status == 201
-    job_id = json.loads(body)["id"]
+    return wait_for(base, json.loads(body)["id"], {"ready", "failed"})
 
-    for _ in range(100):
-        job = json.loads(request(f"{server}/api/jobs/{job_id}")[1])
-        if job["status"] in {"done", "failed"}:
-            break
-        time.sleep(0.05)
+
+def test_page_assets_and_security_headers(server):
+    base, _manager, _calls = server
+    status, body, headers = request(base + "/")
+    assert status == 200 and b"Audiobook Maker" in body
+    csp = headers["Content-Security-Policy"]
+    assert "script-src 'self'" in csp and "unsafe-inline" not in csp
+    assert headers["X-Frame-Options"] == "DENY"
+    for name in ("app.js", "app.css", "theme.js"):
+        status, body, _ = request(f"{base}/static/{name}")
+        assert status == 200 and body
+    assert request(base + "/static/../web.py")[0] == 404
+
+    config = json.loads(request(base + "/api/config")[1])
+    assert config["voices"] == VOICES and config["max_workers"] == 4
+
+
+def test_upload_review_convert_and_download(server):
+    base, _manager, calls = server
+    job = upload(base)
+    assert job["status"] == "ready"
+    assert job["analysis"]["suggested_title"] == "Suggested Title"
+    assert [s["heading"] for s in job["analysis"]["front_sections"]] == ["Copyright", "Dedication"]
+
+    settings = {
+        "voice": "en-gb",
+        "rate": 240,
+        "bitrate": 256,
+        "output": "m4b",
+        "workers": 2,
+        "title": "  My   Book ",
+        "author": "Me",
+        "front_matter": [1],
+    }
+    status, body, _ = request(f"{base}/api/jobs/{job['id']}/start", json_body=settings)
+    assert status == 202, body
+    job = wait_for(base, job["id"], {"done", "failed"})
 
     assert job["status"] == "done", job
-    assert "Converting Book.txt with en-us" in job["log"]
-    names = [item["name"] for item in job["files"]]
-    assert names == ["Book.m4b", "My Book.zip", "Book report.txt"]
-    status, body = request(server + job["files"][0]["url"])
+    assert "Converting Book.txt with en-gb" in job["log"]
+    chosen_settings, options = calls[0]
+    assert (chosen_settings.rate, chosen_settings.bitrate, chosen_settings.output_format) == (
+        240,
+        256,
+        "m4b",
+    )
+    assert options.title == "My Book" and options.author == "Me"
+    assert options.front_matter_keep == (1,) and options.jobs == 2
+    assert [f["label"] for f in job["files"]] == [
+        "M4B audiobook",
+        "All files (ZIP)",
+        "Conversion report",
+    ]
+    status, body, headers = request(base + job["files"][0]["url"])
     assert status == 200 and body == b"m4b"
+    assert "attachment" in headers["Content-Disposition"]
+
+    # A finished job cannot be started again.
+    status, _, _ = request(f"{base}/api/jobs/{job['id']}/start", json_body=settings)
+    assert status == 400
 
 
 @pytest.mark.parametrize(
-    "query, message",
+    "settings, message",
     [
-        ("filename=book.exe", "Unsupported file type"),
-        ("filename=book.txt&voice=nope", "listed voices"),
-        ("filename=book.txt&rate=5", "Speech rate"),
-        ("filename=book.txt&bitrate=100", "Bitrate"),
-        ("filename=book.txt&output=wav", "Output"),
+        ({"voice": "nope"}, "listed voices"),
+        ({"rate": 5}, "Speech rate"),
+        ({"rate": "fast"}, "whole number"),
+        ({"bitrate": 100}, "Bitrate"),
+        ({"output": "wav"}, "Output"),
+        ({"workers": 9}, "Workers"),
+        ({"front_matter": [5]}, "Front matter"),
+        ({"front_matter": "all"}, "Front matter"),
+        ({"title": "x" * 201}, "Title"),
     ],
 )
-def test_rejects_bad_uploads(server, query, message):
-    status, body = request(f"{server}/api/jobs?{query}", b"text")
+def test_rejects_bad_settings(server, settings, message):
+    base, _manager, _calls = server
+    job = upload(base)
+    status, body, _ = request(f"{base}/api/jobs/{job['id']}/start", json_body=settings)
     assert status == 400
     assert message in json.loads(body)["error"]
 
 
-def test_rejects_large_upload_and_unknown_files(server):
-    status, _ = request(server + "/api/jobs?filename=book.txt", b"x" * 2048)
-    assert status == 413
-    status, _ = request(server + "/api/jobs/" + "0" * 32)
-    assert status == 404
-    status, _ = request(server + "/api/jobs/" + "0" * 32 + "/files/..%2F..%2Fetc%2Fpasswd")
-    assert status == 404
+def test_rejects_bad_uploads_and_unknown_jobs(server):
+    base, _manager, _calls = server
+    status, body, _ = request(base + "/api/books?filename=book.exe", b"text")
+    assert status == 400 and "Unsupported" in json.loads(body)["error"]
+    assert request(base + "/api/books?filename=book.txt", b"x" * 2048)[0] == 413
+    assert request(base + "/api/jobs/" + "0" * 32)[0] == 404
+    assert request(base + "/api/jobs/" + "0" * 32 + "/files/..%2F..%2Fetc%2Fpasswd")[0] == 404
+
+
+def test_progress_hook_and_expiry(server, tmp_path):
+    base, manager, _calls = server
+    job = upload(base)
+    stored = manager.get(job["id"])
+    with manager.lock:
+        manager.current = stored
+    manager._progress(3, 7)
+    with manager.lock:
+        manager.current = None
+    assert json.loads(request(f"{base}/api/jobs/{job['id']}")[1])["progress"] == {
+        "done": 3,
+        "total": 7,
+    }
+
+    manager.remove_expired(now=time.time() + 7200)
+    assert manager.get(job["id"]) is None
+    assert not stored.directory.exists()
+
+
+def test_preview_validates_and_caches(server, monkeypatch):
+    base, manager, _calls = server
+    made = []
+
+    def fake_audio(_text_file, mp3_file, _temp_dir, settings, _text):
+        made.append((settings.voice, settings.rate))
+        mp3_file.write_bytes(b"ID3preview")
+
+    monkeypatch.setattr(web, "create_audio_from_text", fake_audio)
+    for _ in range(2):
+        status, body, headers = request(base + "/api/preview?voice=en-us&rate=200")
+        assert status == 200 and body == b"ID3preview"
+        assert headers["Content-Type"] == "audio/mpeg"
+    assert made == [("en-us", 200)]
+    assert request(base + "/api/preview?voice=bad&rate=200")[0] == 400
+    assert request(base + "/api/preview?voice=en-us&rate=9999")[0] == 400

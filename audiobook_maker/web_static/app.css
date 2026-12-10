@@ -1,0 +1,472 @@
+/* Audiobook Maker web interface.
+ * Baseline target: Widely available, with fallbacks per Chrome's Modern Web Guidance.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* Fallback tokens (light), overridden below for dark and by light-dark(). */
+  --bg: #f7f5f0;
+  --surface: #ffffff;
+  --text: #1f1d1a;
+  --muted: #55504a;
+  --border: #6f6a62;
+  --soft-border: #d9d3c7;
+  --accent: #245246;
+  --accent-text: #ffffff;
+  --focus: #1a5fb4;
+  --error: #a32020;
+  --success: #24622f;
+  --log-bg: #f1eee7;
+  --drop-bg: #eef5f2;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #171614;
+    --surface: #211f1c;
+    --text: #ece8e1;
+    --muted: #b4ada2;
+    --border: #948d82;
+    --soft-border: #3d3934;
+    --accent: #8fcdb8;
+    --accent-text: #10201b;
+    --focus: #8ab4f8;
+    --error: #ff9b91;
+    --success: #94d6a2;
+    --log-bg: #1b1a17;
+    --drop-bg: #1d2a26;
+  }
+}
+
+/* light-dark() follows the used color-scheme, so it also honours the manual theme choice. */
+@supports (color: light-dark(white, black)) {
+  :root {
+    --bg: light-dark(#f7f5f0, #171614);
+    --surface: light-dark(#ffffff, #211f1c);
+    --text: light-dark(#1f1d1a, #ece8e1);
+    --muted: light-dark(#55504a, #b4ada2);
+    --border: light-dark(#6f6a62, #948d82);
+    --soft-border: light-dark(#d9d3c7, #3d3934);
+    --accent: light-dark(#245246, #8fcdb8);
+    --accent-text: light-dark(#ffffff, #10201b);
+    --focus: light-dark(#1a5fb4, #8ab4f8);
+    --error: light-dark(#a32020, #ff9b91);
+    --success: light-dark(#24622f, #94d6a2);
+    --log-bg: light-dark(#f1eee7, #1b1a17);
+    --drop-bg: light-dark(#eef5f2, #1d2a26);
+  }
+}
+
+/* Author CSS overrides the meta tag, so map the saved choice back onto the root. */
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+  line-height: 1.5;
+  accent-color: var(--accent);
+}
+
+.page-header,
+main,
+.page-footer {
+  max-inline-size: 46rem;
+  margin-inline: auto;
+  padding-inline: 1rem;
+}
+
+.page-header {
+  padding-block: 2rem 0.5rem;
+}
+
+.page-header p,
+.hint,
+.page-footer {
+  color: var(--muted);
+}
+
+h1 {
+  font-size: 2rem;
+  line-height: 1.2;
+  margin: 0 0 0.25rem;
+  text-wrap: balance;
+}
+
+h2 {
+  font-size: 1.35rem;
+  line-height: 1.3;
+  margin: 0 0 1rem;
+}
+
+h3 {
+  font-size: 1.1rem;
+  margin: 1.5rem 0 0.5rem;
+}
+
+p,
+li,
+dd {
+  max-inline-size: 65ch;
+  overflow-wrap: break-word;
+}
+
+.step {
+  background: var(--surface);
+  border: 1px solid var(--soft-border);
+  border-radius: 0.75rem;
+  padding: 1.25rem;
+  margin-block: 1.25rem;
+}
+
+.hint {
+  font-size: 0.9rem;
+  margin: 0.15rem 0 0.4rem;
+}
+
+label,
+legend {
+  font-weight: 600;
+}
+
+.field,
+.group,
+.drop-zone {
+  margin-block: 1.25rem;
+}
+
+.field > label {
+  display: block;
+}
+
+.field-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0 1rem;
+}
+
+input[type="text"],
+input[type="number"],
+select {
+  font: inherit;
+  font-size: max(1rem, 1em);
+  inline-size: 100%;
+  min-block-size: 2.75rem;
+  padding: 0.5rem 0.65rem;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+input[type="number"] {
+  max-inline-size: 10rem;
+}
+
+input[type="file"] {
+  font: inherit;
+  max-inline-size: 100%;
+}
+
+input[type="file"]::file-selector-button {
+  font: inherit;
+  font-weight: 600;
+  min-block-size: 2.75rem;
+  padding: 0.5rem 1rem;
+  margin-inline-end: 0.75rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  cursor: pointer;
+}
+
+.drop-zone {
+  padding: 1rem;
+  border: 2px dashed var(--border);
+  border-radius: 0.75rem;
+  background: var(--bg);
+}
+
+.drop-zone.is-dragging {
+  border-style: solid;
+  border-color: var(--accent);
+  background: var(--drop-bg);
+}
+
+fieldset.group {
+  border: 0;
+  padding: 0;
+  margin-inline: 0;
+}
+
+legend {
+  padding: 0;
+  margin-block-end: 0.35rem;
+}
+
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  min-block-size: 2.75rem;
+  padding-block: 0.3rem;
+}
+
+.choice input {
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  margin: 0.15rem 0 0;
+  flex: none;
+}
+
+.choice label {
+  font-weight: 400;
+}
+
+.choice .hint {
+  margin: 0;
+}
+
+.check-list {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.with-button {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.with-button select {
+  flex: 1 1 16rem;
+  inline-size: auto;
+  /* Long voice names must not widen the page on narrow screens. */
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.slider-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+input[type="range"] {
+  flex: 1 1 14rem;
+  min-block-size: 2.75rem;
+  margin: 0;
+}
+
+output {
+  font-variant-numeric: tabular-nums;
+  min-inline-size: 13ch;
+}
+
+button {
+  font: inherit;
+  font-weight: 600;
+  min-block-size: 2.75rem;
+  padding: 0.55rem 1.25rem;
+  border-radius: 0.5rem;
+  border: 2px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+  cursor: pointer;
+}
+
+button.secondary {
+  background: transparent;
+  color: var(--text);
+  border-color: var(--border);
+}
+
+button[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+
+button:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+.actions {
+  margin-block-start: 1.5rem;
+}
+
+.inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block-start: 0.5rem;
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Validation: only after the user interacts. The fallback class is set by
+ * app.js where :user-invalid is unsupported; :is() keeps the rule valid either way. */
+.error-msg {
+  display: none;
+  color: var(--error);
+  font-weight: 600;
+  margin-block-start: 0.35rem;
+}
+
+:is(:user-invalid, .user-invalid-fallback) {
+  border-color: var(--error);
+  outline-color: var(--error);
+}
+
+:is(:user-invalid, .user-invalid-fallback) ~ .error-msg {
+  display: block;
+}
+
+.alert:empty {
+  display: none;
+}
+
+.alert {
+  border: 2px solid var(--error);
+  border-radius: 0.5rem;
+  color: var(--error);
+  background: var(--surface);
+  font-weight: 600;
+  padding: 0.75rem 1rem;
+  margin-block: 1rem;
+}
+
+.summary {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+  margin: 0 0 1rem;
+}
+
+.summary dt {
+  font-weight: 600;
+}
+
+.summary dd {
+  margin: 0;
+}
+
+.warning {
+  border-inline-start: 4px solid var(--error);
+  padding-inline-start: 0.75rem;
+}
+
+details.disclosure {
+  margin-block: 1.25rem;
+}
+
+details.disclosure > summary {
+  cursor: pointer;
+  font-weight: 600;
+  min-block-size: 2.75rem;
+  display: list-item;
+  padding-block: 0.5rem;
+}
+
+progress {
+  display: block;
+  inline-size: 100%;
+  block-size: 1rem;
+  margin-block: 0.4rem;
+  accent-color: var(--accent);
+}
+
+.status-done {
+  color: var(--success);
+}
+
+.status-failed {
+  color: var(--error);
+}
+
+.files {
+  padding-inline-start: 1.25rem;
+}
+
+.files li {
+  margin-block: 0.4rem;
+}
+
+.files a {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.log {
+  background: var(--log-bg);
+  border: 1px solid var(--soft-border);
+  border-radius: 0.5rem;
+  padding: 0.75rem;
+  max-block-size: 20rem;
+  overflow: auto;
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  scrollbar-color: var(--border) transparent;
+}
+
+@supports not (scrollbar-color: auto) {
+  .log::-webkit-scrollbar {
+    inline-size: 0.75rem;
+  }
+
+  .log::-webkit-scrollbar-thumb {
+    background: var(--border);
+    border-radius: 0.5rem;
+  }
+}
+
+.page-footer {
+  padding-block: 1rem 2.5rem;
+  text-align: center;
+  font-size: 0.9rem;
+}
+
+.visually-hidden {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (forced-colors: active) {
+  .drop-zone,
+  .step,
+  .alert,
+  button {
+    border-color: CanvasText;
+  }
+
+  .drop-zone.is-dragging {
+    border-color: Highlight;
+  }
+
+  :is(:user-invalid, .user-invalid-fallback) {
+    border-color: Mark;
+  }
+}
