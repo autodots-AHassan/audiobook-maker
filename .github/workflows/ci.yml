@@ -36,6 +36,39 @@ jobs:
       - name: Run tests
         run: python -m pytest -q
 
+  linux-web:
+    name: Linux web conversion with ${{ matrix.engine }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: eSpeak NG
+            voice: en-us
+            piper-voices: ""
+          - engine: Piper
+            voice: en_US-lessac-medium
+            piper-voices: en_US-lessac-medium
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Build the web container
+        env:
+          PIPER_VOICES: ${{ matrix.piper-voices }}
+        run: docker build --build-arg "PIPER_VOICES=$PIPER_VOICES" -t audiobook-maker-smoke .
+
+      - name: Convert and download a book
+        env:
+          EXPECTED_ENGINE: ${{ matrix.engine }}
+          EXPECTED_VOICE: ${{ matrix.voice }}
+        run: |
+          container=$(docker run --detach --publish 127.0.0.1::8000 audiobook-maker-smoke)
+          trap 'result=$?; if [ "$result" -ne 0 ]; then docker logs "$container"; fi; docker rm --force --volumes "$container" >/dev/null' EXIT
+          address=$(docker port "$container" 8000/tcp)
+          python3 tests/smoke_web.py "http://$address" "$EXPECTED_ENGINE" "$EXPECTED_VOICE"
+
   build:
     name: Build package
     runs-on: macos-latest

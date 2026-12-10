@@ -765,11 +765,22 @@ def make_handler(
         # Close connections from visitors who stop sending, so they cannot hold threads.
         timeout = REQUEST_TIMEOUT
 
-        def log_message(self, format: str, *args) -> None:  # noqa: A002
-            path = getattr(self, "path", "")
-            if path.startswith("/api/jobs/") and "/files/" not in path:
-                return  # status polling would flood the console
-            super().log_message(format, *args)
+        def log_request(self, code="-", size="-") -> None:
+            try:
+                parts = urlparse(getattr(self, "path", "")).path.strip("/").split("/")
+            except ValueError:
+                return
+            if len(parts) >= 3 and parts[:2] == ["api", "jobs"]:
+                # The job ID grants access, and the filename may identify the book.
+                if len(parts) == 5 and parts[3] == "files":
+                    if isinstance(code, HTTPStatus):
+                        code = code.value
+                    self.log_message(
+                        '"%s /api/jobs/[redacted]/files/[redacted]" %s %s',
+                        self.command, code, size,
+                    )
+                return  # leave status polling out of the log
+            super().log_request(code, size)
 
         # ----- responses ---------------------------------------------
 
@@ -936,7 +947,10 @@ def make_handler(
                     HTTPStatus.OK,
                     content_type,
                     size,
-                    {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"},
+                    {
+                        "Cache-Control": "no-store",
+                        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}",
+                    },
                 )
                 if self.command != "HEAD":
                     shutil.copyfileobj(handle, self.wfile, 1024 * 1024)

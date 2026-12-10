@@ -57,13 +57,13 @@ def server(tmp_path, monkeypatch):
     set_progress_listener(None)
 
 
-def request(url, data=None, json_body=None):
+def request(url, data=None, json_body=None, method=None):
     headers = {}
     if json_body is not None:
         data = json.dumps(json_body).encode()
         headers["Content-Type"] = "application/json"
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers)) as r:
+        with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers, method=method)) as r:
             return r.status, r.read(), r.headers
     except urllib.error.HTTPError as error:
         return error.code, error.read(), error.headers
@@ -143,6 +143,24 @@ def test_upload_review_convert_and_download(server):
     # A finished job cannot be started again.
     status, _, _ = request(f"{base}/api/jobs/{job['id']}/start", json_body=settings)
     assert status == 400
+
+
+def test_downloads_disable_caching_and_redact_request_logs(server, capsys):
+    base, _manager, _calls = server
+    job = upload(base)
+    assert start(base, job["id"])[0] == 202
+    job = wait_for(base, job["id"], {"done"})
+    download = next(file for file in job["files"] if file["name"].endswith(".m4b"))
+    for method, expected_body in (("GET", b"m4b"), ("HEAD", b"")):
+        status, body, headers = request(base + download["url"], method=method)
+        assert status == 200 and body == expected_body
+        assert headers["Cache-Control"] == "no-store"
+
+    logs = capsys.readouterr().err
+    assert "GET /api/jobs/[redacted]/files/[redacted]" in logs
+    assert "HEAD /api/jobs/[redacted]/files/[redacted]" in logs
+    assert job["id"] not in logs
+    assert download["name"] not in logs
 
 
 @pytest.mark.parametrize(

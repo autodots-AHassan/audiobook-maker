@@ -10,6 +10,17 @@
 #                            in step with audiobook-web --max-upload-mb.
 #   AUDIOBOOK_UPSTREAM       Where audiobook-web listens. Default 127.0.0.1:8000.
 
+{
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp "^/api/jobs/.*$" "/api/jobs/[redacted]"
+			}
+		}
+	}
+}
+
 {$AUDIOBOOK_SITE::80} {
 	# Caddy 2.8 and later also accept the newer name, basic_auth.
 	basicauth {
