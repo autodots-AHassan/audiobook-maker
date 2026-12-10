@@ -5,7 +5,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 try:
     import docx
@@ -221,7 +221,20 @@ class ExtractedSource:
     details: list[str] = field(default_factory=list)
 
 
+_say_listener: Optional[Callable[[str], None]] = None
+
+
+def set_say_listener(listener: Optional[Callable[[str], None]]) -> None:
+    """Send progress messages to a callback instead of standard output."""
+    global _say_listener
+    _say_listener = listener
+
+
 def say(message: str = "") -> None:
+    listener = _say_listener
+    if listener is not None:
+        listener(message)
+        return
     print(message, flush=True)
 
 

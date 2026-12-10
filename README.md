@@ -17,6 +17,7 @@ It is designed for keyboard and VoiceOver use.
 - Embeds chapters, title, author, narrator, cover art, and other metadata.
 - Reviews front matter and suggests titles and authors before conversion.
 - Supports fully non-interactive conversion for scripts and repeatable workflows.
+- Includes a browser-based web server for uploading books and downloading finished audiobooks.
 - Processes independent tracks concurrently, using the machine's CPU cores by default.
 - Uses the native macOS speech API directly, with the `say` command as a fallback.
 - Uses EPUB artwork, companion images, PDF first-page artwork, or suitable DOCX images when available.
@@ -134,6 +135,32 @@ Available overrides include:
 
 In non-interactive mode, Audiobook Maker uses command-line values first, then saved settings and detected metadata. It fails clearly instead of falling back to a prompt when required configuration is missing.
 
+## Web server
+
+Audiobook Maker also includes a web server so people can convert books from a browser: upload a book, choose a voice, speech rate, bitrate, front matter, and output format, follow the conversion log live, then download the M4B, a ZIP of every file, and the report.
+
+Start it on the current computer:
+
+    audiobook-web
+
+Then open <http://localhost:8000/>. To let other computers on the network visit it:
+
+    audiobook-web --host 0.0.0.0 --port 8000 --data-dir "$HOME/Audiobook Web Data"
+
+Options:
+
+- `--host` and `--port` choose the listening address (default `127.0.0.1:8000`);
+- `--data-dir` stores uploads and finished audiobooks (default: a temporary folder);
+- `--max-upload-mb` limits upload size (default 100);
+- `--keep-hours` deletes finished jobs after this many hours (default 24).
+
+Conversions run one book at a time in a queue. Each job gets a private, unguessable link, and visitors only see their own jobs. The server has no login, so put it behind a reverse proxy with HTTPS and authentication before exposing it to the public internet.
+
+On macOS the server uses macOS voices. On Linux it uses [eSpeak NG](https://github.com/espeak-ng/espeak-ng) when the macOS `say` command is unavailable. A Dockerfile is included for Linux hosting:
+
+    docker build -t audiobook-maker .
+    docker run -p 8000:8000 -v audiobook-data:/data audiobook-maker
+
 ## Supported formats
 
 ### Input
@@ -180,7 +207,7 @@ Settings are written atomically, damaged settings files are preserved for inspec
 
 ## Current limitations
 
-- Audiobook Maker is macOS-only.
+- The command-line app is macOS-only; the web server also runs on Linux with eSpeak NG voices.
 - It does not remove or bypass DRM.
 - PDF chapter detection depends on the structure and quality of extracted text.
 - Scanned image-only PDFs require OCR before conversion.

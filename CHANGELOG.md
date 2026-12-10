@@ -4,6 +4,14 @@ All notable changes to Audiobook Maker are documented in this file.
 
 The project uses semantic versioning for public releases.
 
+## [Unreleased]
+
+### Added
+
+- `audiobook-web`, a browser front end: upload a book, pick voice, rate, bitrate, front matter, and output format, watch progress, and download the M4B, a ZIP of all files, and the report.
+- eSpeak NG speech on systems without the macOS `say` command, so the web server can run on Linux.
+- A Dockerfile for hosting the web server.
+
 ## [1.0.0] - 2026-07-26
 
 ### Initial public release
