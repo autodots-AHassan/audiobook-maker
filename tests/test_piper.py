@@ -131,6 +131,7 @@ def test_download_voice_runs_the_piper_downloader(voices_dir, monkeypatch, capsy
         ran.append(command)
         return type("Result", (), {"returncode": 0})()
 
+    monkeypatch.setattr(cli, "piper_installed", lambda: True)
     monkeypatch.setattr(cli.subprocess, "run", fake_run)
 
     def run_cli(*args):

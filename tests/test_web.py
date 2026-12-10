@@ -1,13 +1,16 @@
+import io
 import json
 import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
 
 import pytest
 
 import audiobook_maker.web as web
+from audiobook_maker import pipeline, web_input
 from audiobook_maker.common import say, set_progress_listener, set_say_listener
 from audiobook_maker.pipeline import BookAnalysis, ConversionOutcome, FrontSectionSummary
 
@@ -146,10 +149,13 @@ def test_upload_review_convert_and_download(server):
     "settings, message",
     [
         ({"voice": "nope"}, "listed voices"),
+        ({"voice": ["en-us"]}, "listed voices"),
         ({"rate": 5}, "Speech rate"),
         ({"rate": "fast"}, "whole number"),
+        ({"rate": 200.5}, "whole number"),
         ({"bitrate": 100}, "Bitrate"),
         ({"output": "wav"}, "Output"),
+        ({"output": []}, "Output"),
         ({"workers": 9}, "Workers"),
         ({"front_matter": [5]}, "Front matter"),
         ({"front_matter": "all"}, "Front matter"),
@@ -162,6 +168,36 @@ def test_rejects_bad_settings(server, settings, message):
     status, body, _ = request(f"{base}/api/jobs/{job['id']}/start", json_body=settings)
     assert status == 400
     assert message in json.loads(body)["error"]
+
+
+@pytest.mark.parametrize("settings", [{}, {"workers": None}])
+def test_automatic_workers_respect_server_limit(server, settings):
+    base, manager, calls = server
+    job = upload(base)
+    assert start(base, job["id"], **settings)[0] == 202
+    wait_for(base, job["id"], {"done"})
+    assert calls[0][1].jobs == manager.max_workers
+
+
+def test_track_failure_preserves_upload_and_error(server, monkeypatch):
+    base, manager, _calls = server
+    monkeypatch.setattr(web, "analyse_source", web_input.analyse_source)
+    monkeypatch.setattr(web, "process_source", web_input.process_source)
+
+    def fail_speech(_voice):
+        raise RuntimeError("Speech service unavailable.")
+
+    monkeypatch.setattr(pipeline, "prepare_speech_voice", fail_speech)
+    text = b"Chapter 1\n\nThis book has a short first chapter."
+    status, body, _ = request(base + "/api/books?filename=Book.txt", text)
+    assert status == 201
+    job_id = json.loads(body)["id"]
+    assert wait_for(base, job_id, {"ready", "failed"})["status"] == "ready"
+    assert start(base, job_id)[0] == 202
+    job = wait_for(base, job_id, {"failed", "cancelled", "done"})
+    assert job["status"] == "failed"
+    assert job["error"] == "Speech service unavailable."
+    assert manager.get(job_id).source.read_bytes() == text
 
 
 def test_rejects_bad_uploads_and_unknown_jobs(server):
@@ -306,13 +342,36 @@ def test_estimate_output_bytes_counts_every_copy():
 
 
 def test_interrupted_upload_leaves_nothing_behind(server):
-    import io
-
     _base, manager, _calls = server
     with pytest.raises(web.RequestError, match="interrupted"):
         manager.upload("Book.txt", io.BytesIO(b"short"), 100)
     assert list(manager.data_dir.iterdir()) == []
     assert manager.reserved == 0 and manager.jobs == {}
+
+
+def test_concurrent_upload_counts_towards_queue_limit(server):
+    base, manager, _calls = server
+    manager.max_queue = 1
+    uploading = threading.Event()
+    resume = threading.Event()
+
+    class PausedUpload(io.BytesIO):
+        def read(self, size):
+            uploading.set()
+            assert resume.wait(5)
+            return super().read(size)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(manager.upload, "First.txt", PausedUpload(b"book"), 4)
+        try:
+            assert uploading.wait(5)
+            status, body, _ = request(base + "/api/books?filename=Second.txt", b"book")
+            assert status == 503 and "busy" in json.loads(body)["error"]
+        finally:
+            resume.set()
+        job = pending.result(timeout=5)
+    assert wait_for(base, job.id, {"ready"})["status"] == "ready"
+    assert manager.uploading == manager.reserved == 0
 
 
 def test_unstarted_books_expire_sooner(server):

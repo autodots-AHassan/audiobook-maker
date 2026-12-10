@@ -212,7 +212,7 @@ async function loadConfig() {
   workers.max = config.max_workers;
   workers.placeholder = "Automatic";
   $("workers-hint").textContent =
-    `From 1 to ${config.max_workers}. Leave empty to use every processor core; use 1 for one track at a time.`;
+    `From 1 to ${config.max_workers}. Leave empty to use the server limit; use 1 for one track at a time.`;
   $("workers-error-text").textContent = `Enter a whole number from 1 to ${config.max_workers}, or leave it empty.`;
 
   const types = config.pdf ? "PDF, TXT, DOCX, or EPUB" : "TXT, DOCX, or EPUB";

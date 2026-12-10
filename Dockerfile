@@ -19,6 +19,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY pyproject.toml README.md LICENSE THIRD-PARTY-NOTICES.md MANIFEST.in CHANGELOG.md ./
 COPY audiobook_maker ./audiobook_maker
+COPY docs ./docs
 RUN if [ -n "$PIPER_VOICES" ]; then pip install --no-cache-dir ".[piper]"; \
     else pip install --no-cache-dir .; fi \
     && mkdir -p "$AUDIOBOOK_MAKER_PIPER_VOICES" \

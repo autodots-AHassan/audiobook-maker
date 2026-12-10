@@ -55,9 +55,10 @@ from .common import (
     set_say_listener,
 )
 from .guide import render_page
-from .pipeline import ConversionOutcome, analyse_source, process_source
+from .pipeline import ConversionOutcome
 from .settings import web_settings_path
 from .system import check_speech_engine, list_voices, speech_engine_name, web_data_dir
+from .web_input import analyse_source, process_source
 
 BITRATES = (128, 192, 256, 320)
 OUTPUT_FORMATS = ("mp3", "m4b", "both")
@@ -208,11 +209,11 @@ def _text_field(payload: dict, key: str) -> Optional[str]:
     return value or None
 
 
-def _int_field(payload: dict, key: str, default: Optional[int]) -> Optional[int]:
+def _int_field(payload: dict, key: str, default: int) -> int:
     value = payload.get(key, default)
     if value is None or value == "":
         return default
-    if isinstance(value, bool):
+    if type(value) not in (int, str):
         raise RequestError(f"{key.capitalize()} must be a whole number.")
     try:
         return int(value)
@@ -239,6 +240,7 @@ class JobManager:
         self.max_queue = max(1, max_queue)
         # Space promised to uploads and conversions that have not written it yet.
         self.reserved = 0
+        self.uploading = 0
         self.lock = threading.Lock()
         self.jobs: dict[str, Job] = {}
         self.removed_on_start = 0
@@ -363,7 +365,7 @@ class JobManager:
     def _check_space(self, needed: int, used: int, message: str) -> None:
         """Reserve ``needed`` bytes, or refuse when the server is out of room.
 
-        Call with ``self.lock`` held. Release with ``_release``.
+        Call with ``self.lock`` held.
         """
         free = shutil.disk_usage(self.data_dir).free - self.reserved
         over_limit = (
@@ -376,16 +378,12 @@ class JobManager:
 
     def _check_queue(self) -> None:
         """Refuse new work while ``max_queue`` books are waiting. Hold ``self.lock``."""
-        waiting = sum(1 for job in self.jobs.values() if job.status in ACTIVE_STATES)
+        waiting = self.uploading + sum(job.status in ACTIVE_STATES for job in self.jobs.values())
         if waiting >= self.max_queue:
             raise RequestError(
                 "The server is busy with other books. Try again in a few minutes.",
                 HTTPStatus.SERVICE_UNAVAILABLE,
             )
-
-    def _release(self, amount: int) -> None:
-        with self.lock:
-            self.reserved = max(0, self.reserved - amount)
 
     def upload(self, filename: str, stream, length: int) -> Job:
         """Save ``length`` bytes from ``stream`` as a new book, then analyse it."""
@@ -400,15 +398,17 @@ class JobManager:
         if length <= 0:
             raise RequestError("The chosen file is empty.")
 
+        job_id = uuid.uuid4().hex
+        directory = self.data_dir / job_id
         used = self._used_bytes()
         with self.lock:
             self._check_queue()
             self._check_space(
                 length, used, "The server is out of space for new books. Try again later."
             )
+            self.uploading += 1
 
-        job_id = uuid.uuid4().hex
-        directory = self.data_dir / job_id
+        job = None
         try:
             paths = ProjectPaths.from_project_dir(directory / "project")
             for folder in paths.required_directories():
@@ -423,15 +423,17 @@ class JobManager:
                         raise RequestError("The upload was interrupted. Try again.")
                     handle.write(chunk)
                     remaining -= len(chunk)
+            job = Job(job_id, name, directory, paths, source)
         except BaseException:
             shutil.rmtree(directory, ignore_errors=True)
             raise
         finally:
-            self._release(length)
+            with self.lock:
+                if job is not None:
+                    self.jobs[job_id] = job
+                self.uploading -= 1
+                self.reserved -= length
 
-        job = Job(job_id, name, directory, paths, source)
-        with self.lock:
-            self.jobs[job_id] = job
         threading.Thread(
             target=self._analyse,
             args=(job,),
@@ -442,20 +444,23 @@ class JobManager:
 
     def _analyse(self, job: Job) -> None:
         with self.analysis_slots:
+            token = TRACK_CANCEL.set(job.cancel)
             try:
-                analysis = analyse_source(job.source, Settings(), job.paths)
+                analysis = analyse_source(job.source, job.paths)
                 result = asdict(analysis)
                 status, error = "ready", None
             except Exception as exc:  # report every failure to the visitor
                 result, status = None, "failed"
                 error = f"The book could not be read. {exc}".strip()
+            finally:
+                TRACK_CANCEL.reset(token)
         with self.lock:
-            cancelled = job.status == "cancelled"
+            cancelled = job.cancel.is_set()
             if not cancelled:
                 job.analysis, job.status, job.error = result, status, error
-            job.updated = time.time()
+                job.updated = time.time()
         if cancelled:
-            shutil.rmtree(job.directory, ignore_errors=True)
+            self._finish_cancellation(job)
         else:
             self._save(job)
 
@@ -464,8 +469,10 @@ class JobManager:
     def start(self, job: Job, payload: Any) -> None:
         if not isinstance(payload, dict):
             raise RequestError("Send the conversion settings as a JSON object.")
-        voice = payload.get("voice") or self.voices[0]["id"]
-        if voice not in self.voice_ids:
+        voice = payload.get("voice")
+        if voice is None or voice == "":
+            voice = self.voices[0]["id"]
+        if not isinstance(voice, str) or voice not in self.voice_ids:
             raise RequestError("Choose one of the listed voices.")
         rate = _int_field(payload, "rate", DEFAULT_RATE)
         if not MIN_SPEECH_RATE <= rate <= MAX_SPEECH_RATE:
@@ -475,11 +482,13 @@ class JobManager:
         bitrate = _int_field(payload, "bitrate", DEFAULT_BITRATE)
         if bitrate not in BITRATES:
             raise RequestError("Bitrate must be 128, 192, 256, or 320.")
-        output = payload.get("output") or "both"
-        if output not in OUTPUT_FORMATS:
+        output = payload.get("output")
+        if output is None or output == "":
+            output = "both"
+        if not isinstance(output, str) or output not in OUTPUT_FORMATS:
             raise RequestError("Output must be mp3, m4b, or both.")
-        workers = _int_field(payload, "workers", None)
-        if workers is not None and not 1 <= workers <= self.max_workers:
+        workers = _int_field(payload, "workers", self.max_workers)
+        if not 1 <= workers <= self.max_workers:
             raise RequestError(f"Workers must be between 1 and {self.max_workers}.")
 
         with self.lock:
@@ -546,17 +555,20 @@ class JobManager:
                 return
             job.cancel.set()
             job.updated = time.time()
-            if status == "running":
-                # The worker stops the conversion, then removes the files.
-                job.status = "cancelling"
-                return
-            job.status = "cancelled"
-            released = job.reserved
+            job.status = "cancelling"
+        if status not in {"analysing", "running"}:
+            self._finish_cancellation(job)
+
+    def _finish_cancellation(self, job: Job) -> None:
+        shutil.rmtree(job.directory, ignore_errors=True)
+        with self.lock:
+            job.status, job.error = "cancelled", None
+            job.files = []
+            job.updated = time.time()
+            self.reserved -= job.reserved
             job.reserved = 0
-        self._release(released)
-        if status != "analysing":
-            # Analysis is still reading the file; it removes the folder when it ends.
-            shutil.rmtree(job.directory, ignore_errors=True)
+            if self.current is job:
+                self.current = None
 
     def _work(self) -> None:
         while True:
@@ -576,17 +588,15 @@ class JobManager:
             finally:
                 TRACK_CANCEL.reset(token)
             with self.lock:
-                if job.cancel.is_set():
-                    status, error = "cancelled", None
-                    job.files = []
-                job.status, job.error = status, error
-                job.updated = time.time()
-                self.current = None
-                released = job.reserved
-                job.reserved = 0
-            self._release(released)
-            if status == "cancelled":
-                shutil.rmtree(job.directory, ignore_errors=True)
+                cancelled = job.cancel.is_set()
+                if not cancelled:
+                    job.status, job.error = status, error
+                    job.updated = time.time()
+                    self.current = None
+                    self.reserved -= job.reserved
+                    job.reserved = 0
+            if cancelled:
+                self._finish_cancellation(job)
             else:
                 self._save(job)
 

@@ -7,8 +7,7 @@ import subprocess
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from threading import Event
-from typing import Callable, Optional
+from typing import Callable, Optional, Protocol
 
 try:
     import docx
@@ -51,7 +50,13 @@ SETTINGS_PATH = Path(
     os.environ.get("AUDIOBOOK_MAKER_SETTINGS_FILE") or DEFAULT_SETTINGS_DIR / "settings.json"
 ).expanduser()
 DEBUG = ContextVar("debug", default=False)
-TRACK_CANCEL: ContextVar[Optional[Event]] = ContextVar("track_cancel", default=None)
+
+
+class Cancellation(Protocol):
+    def is_set(self) -> bool: ...
+
+
+TRACK_CANCEL: ContextVar[Optional[Cancellation]] = ContextVar("track_cancel", default=None)
 
 
 @dataclass(frozen=True)

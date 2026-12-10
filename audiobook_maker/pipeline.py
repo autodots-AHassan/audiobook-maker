@@ -30,8 +30,11 @@ from .chapters import (
 from .common import (
     TRACK_CANCEL,
     VERSION,
+    Cancellation,
     ConversionOptions,
+    ExtractedSource,
     ProjectPaths,
+    Section,
     Settings,
     report_progress,
     say,
@@ -189,11 +192,19 @@ class TrackConversionResult:
     report_lines: tuple[str, ...]
 
 
-def _analyse_extracted_book(
-    source_path: Path,
-    settings: Settings,
-    paths: ProjectPaths,
-) -> tuple[Any, str, str, str, int, list[str], list[Any], list[Any], str]:
+@dataclass(frozen=True)
+class BookContents:
+    extracted: ExtractedSource
+    suggested_title: str
+    suggested_author: str
+    words_total: int
+    warnings: list[str]
+    front_sections: list[Section]
+    main_sections: list[Section]
+    main_start: str
+
+
+def read_book(source_path: Path, paths: ProjectPaths) -> BookContents:
     raw_guess_title = pretty_title_from_filename(source_path)
     safe_guess = safe_filename(raw_guess_title)
     extracted = extract_source_text(
@@ -225,16 +236,9 @@ def _analyse_extracted_book(
     suggested_title = extracted.metadata_title or guessed_title
     suggested_author = extracted.metadata_author or guessed_author
 
-    return (
-        extracted,
-        safe_guess,
-        suggested_title,
-        suggested_author,
-        words_total,
-        warnings,
-        front_sections,
-        main_sections,
-        main_start,
+    return BookContents(
+        extracted, suggested_title, suggested_author, words_total, warnings,
+        front_sections, main_sections, main_start,
     )
 
 
@@ -260,27 +264,14 @@ class BookAnalysis:
     has_cover_art: bool
 
 
-def analyse_source(source_path: Path, settings: Settings, paths: ProjectPaths) -> BookAnalysis:
-    """Extract and analyse a book without converting it, for review in the web interface."""
-    (
-        extracted,
-        _safe_guess,
-        suggested_title,
-        suggested_author,
-        words_total,
-        warnings,
-        front_sections,
-        main_sections,
-        main_start,
-    ) = _analyse_extracted_book(source_path, settings, paths)
-
+def summarise_book(book: BookContents) -> BookAnalysis:
     return BookAnalysis(
-        source_type=extracted.source_type,
-        suggested_title=suggested_title,
-        suggested_author=suggested_author,
-        words_total=words_total,
-        main_start=main_start,
-        main_headings=[section.heading for section in main_sections],
+        source_type=book.extracted.source_type,
+        suggested_title=book.suggested_title,
+        suggested_author=book.suggested_author,
+        words_total=book.words_total,
+        main_start=book.main_start,
+        main_headings=[section.heading for section in book.main_sections],
         front_sections=[
             FrontSectionSummary(
                 heading=section.heading or "Opening Material",
@@ -288,11 +279,11 @@ def analyse_source(source_path: Path, settings: Settings, paths: ProjectPaths) -
                 words=word_count(section.text),
                 preview=preview_text(section.text),
             )
-            for section in front_sections
+            for section in book.front_sections
         ],
-        warnings=warnings,
-        details=list(extracted.details),
-        has_cover_art=bool(extracted.cover_art),
+        warnings=book.warnings,
+        details=list(book.extracted.details),
+        has_cover_art=bool(book.extracted.cover_art),
     )
 
 
@@ -310,45 +301,26 @@ def _choose_book_identity(
 
 def _prepare_book(
     source_path: Path,
-    settings: Settings,
     run_authors: list[str],
-    paths: ProjectPaths,
     options: ConversionOptions,
+    contents: BookContents,
 ) -> PreparedBook:
-    (
-        extracted,
-        _safe_guess,
-        suggested_title,
-        suggested_author,
-        words_total,
-        warnings,
-        front_sections,
-        main_sections,
-        main_start,
-    ) = _analyse_extracted_book(source_path, settings, paths)
-
     title, author = _choose_book_identity(
-        source_path,
-        suggested_title,
-        suggested_author,
-        run_authors,
-        options,
+        source_path, contents.suggested_title, contents.suggested_author, run_authors, options,
     )
-    book_title = safe_filename(title)
-
     return PreparedBook(
         source_path=source_path,
-        extracted=extracted,
-        source_type=extracted.source_type,
+        extracted=contents.extracted,
+        source_type=contents.extracted.source_type,
         title=title,
         author=author,
-        book_title=book_title,
-        text=extracted.text,
-        words_total=words_total,
-        warnings=warnings,
-        front_sections=front_sections,
-        main_sections=main_sections,
-        main_start=main_start,
+        book_title=safe_filename(title),
+        text=contents.extracted.text,
+        words_total=contents.words_total,
+        warnings=contents.warnings,
+        front_sections=contents.front_sections,
+        main_sections=contents.main_sections,
+        main_start=contents.main_start,
     )
 
 
@@ -627,6 +599,15 @@ def _conversion_worker_count(requested_jobs: Optional[int], track_count: int) ->
     return min(available, track_count)
 
 
+@dataclass(frozen=True)
+class TrackCancellation:
+    aborted: Event
+    requested: Optional[Cancellation]
+
+    def is_set(self) -> bool:
+        return self.aborted.is_set() or (self.requested is not None and self.requested.is_set())
+
+
 def _convert_tracks(
     tracks: list[PreparedTrack],
     *,
@@ -650,8 +631,8 @@ def _convert_tracks(
             max_workers=worker_count,
             thread_name_prefix="audiobook-track",
         ) as executor:
-            # A caller such as the web server can supply its own cancel event.
-            cancelled = TRACK_CANCEL.get() or Event()
+            aborted = Event()
+            cancelled = TrackCancellation(aborted, TRACK_CANCEL.get())
             futures = {}
             results_by_index = {}
             try:
@@ -672,7 +653,7 @@ def _convert_tracks(
                     progress.completed(tracks[index])
                     report_progress(len(results_by_index), len(tracks))
             except BaseException:
-                cancelled.set()
+                aborted.set()
                 speech.stop()
                 for future in futures:
                     future.cancel()
@@ -869,11 +850,15 @@ def process_source(
     force: bool,
     paths: ProjectPaths,
     options: Optional[ConversionOptions] = None,
+    *,
+    contents: Optional[BookContents] = None,
 ) -> ConversionOutcome:
     options = options or ConversionOptions()
     if settings.verbosity != "quiet":
         say(f"Opening {source_path.name}.")
-    book = _prepare_book(source_path, settings, run_authors, paths, options)
+    if contents is None:
+        contents = read_book(source_path, paths)
+    book = _prepare_book(source_path, run_authors, options, contents)
     _announce_book_analysis(book, settings)
     track_plan = _review_track_plan(book, settings, options, run_authors)
     if track_plan is None:
